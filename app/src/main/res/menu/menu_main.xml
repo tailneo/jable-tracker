@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item
+        android:id="@+id/action_manage_list"
+        android:title="自定义名单"
+        app:showAsAction="always" />
+    <item
+        android:id="@+id/action_mark_all_seen"
+        android:title="全部标已看"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_push_settings"
+        android:title="微信推送与定时"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_browser_settings"
+        android:title="跳转浏览器设置"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_check_update"
+        android:title="检查应用更新 (GitHub)"
+        app:showAsAction="never" />
+</menu>

@@ -1,0 +1,27 @@
+# Build outputs & Gradle cache
+.gradle/
+build/
+app/build/
+dist/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.class
+
+# Signing keys & secrets (NEVER commit!)
+keystore/
+keystore.properties
+*.jks
+*.keystore
+*.p12
+
+# Local machine & IDE files
+local.properties
+.idea/
+*.iml
+.DS_Store
+Thumbs.db
+launch_emulator.ps1
+启动安卓模拟器并预览.bat
+build_apk.ps1

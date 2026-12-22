@@ -1,0 +1,27 @@
+{
+  "generatedAt": "2026-12-22T08:00:00Z",
+  "description": "Public Popular Active Top 20 Default Watchlist",
+  "top20": [
+    { "rank": 1, "name": "濑户环奈", "jpName": "瀬戸環奈", "modelUrl": "-" },
+    { "rank": 2, "name": "河北彩伽", "jpName": "河北彩伽", "modelUrl": "-" },
+    { "rank": 3, "name": "石川澪", "jpName": "石川澪", "modelUrl": "-" },
+    { "rank": 4, "name": "樱空桃", "jpName": "桜空もも", "modelUrl": "-" },
+    { "rank": 5, "name": "凪光", "jpName": "凪ひかる", "modelUrl": "-" },
+    { "rank": 6, "name": "松本一香", "jpName": "松本いちか", "modelUrl": "-" },
+    { "rank": 7, "name": "弥生美月", "jpName": "弥生みづき", "modelUrl": "-" },
+    { "rank": 8, "name": "美园和花", "jpName": "美園和花", "modelUrl": "-" },
+    { "rank": 9, "name": "五日市芽依", "jpName": "五日市芽依", "modelUrl": "-" },
+    { "rank": 10, "name": "明里䌷", "jpName": "明里つむぎ", "modelUrl": "-" },
+    { "rank": 11, "name": "伊藤舞雪", "jpName": "伊藤舞雪", "modelUrl": "-" },
+    { "rank": 12, "name": "枫富爱", "jpName": "楓ふうあ", "modelUrl": "-" },
+    { "rank": 13, "name": "小宵虎南", "jpName": "小宵こなん", "modelUrl": "-" },
+    { "rank": 14, "name": "凉森玲梦", "jpName": "涼森れむ", "modelUrl": "-" },
+    { "rank": 15, "name": "八木奈奈", "jpName": "八木奈々", "modelUrl": "-" },
+    { "rank": 16, "name": "七森莉莉", "jpName": "七ツ森りり", "modelUrl": "-" },
+    { "rank": 17, "name": "宫下玲奈", "jpName": "宮下玲奈", "modelUrl": "-" },
+    { "rank": 18, "name": "未步奈奈", "jpName": "未歩なな", "modelUrl": "-" },
+    { "rank": 19, "name": "田野忧", "jpName": "田野憂", "modelUrl": "-" },
+    { "rank": 20, "name": "金松季步", "jpName": "金松季歩", "modelUrl": "-" }
+  ],
+  "seenVideoCodes": []
+}

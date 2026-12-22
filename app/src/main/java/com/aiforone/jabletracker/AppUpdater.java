@@ -1,5 +1,7 @@
 package com.aiforone.jabletracker;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -19,6 +21,7 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
 
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
 import com.google.android.material.textfield.TextInputEditText;
@@ -35,6 +38,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import okhttp3.Call;
 import okhttp3.OkHttpClient;
@@ -45,6 +50,10 @@ import okhttp3.ResponseBody;
 public class AppUpdater {
 
     private static final long AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L; // 12 hours
+    private static final String INVITE_PREFIX = "JABLE-UPDATE::";
+    private static final Pattern INVITE_PATTERN = Pattern.compile("JABLE-UPDATE::([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)::([A-Za-z0-9_\\-]+)");
+    private static final Pattern RAW_TOKEN_PATTERN = Pattern.compile("\\b(github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9_]+)\\b");
+
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
@@ -69,6 +78,16 @@ public class AppUpdater {
         public long apkSize;
     }
 
+    private static class ParsedInvite {
+        final String repo;
+        final String token;
+
+        ParsedInvite(String repo, String token) {
+            this.repo = repo;
+            this.token = token;
+        }
+    }
+
     public static void checkOnLaunchIfNeeded(AppCompatActivity activity, Models.PushConfig config) {
         if (config == null || !config.autoCheckUpdate) return;
         String repo = normalizeRepo(config.githubRepo);
@@ -84,6 +103,52 @@ public class AppUpdater {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity.getPackageManager().canRequestPackageInstalls()) {
             pendingInstallApk = null;
             launchApkInstaller(activity, apk);
+        }
+    }
+
+    private static ParsedInvite detectInviteInClipboard(Context ctx, String fallbackRepo) {
+        try {
+            ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm == null || !cm.hasPrimaryClip()) return null;
+            ClipData clip = cm.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return null;
+            CharSequence cs = clip.getItemAt(0).coerceToText(ctx);
+            if (cs == null) return null;
+            return parseInviteText(cs.toString(), fallbackRepo);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static ParsedInvite parseInviteText(String text, String fallbackRepo) {
+        if (text == null || text.trim().isEmpty()) return null;
+        Matcher m = INVITE_PATTERN.matcher(text);
+        if (m.find()) {
+            return new ParsedInvite(m.group(1).trim(), m.group(2).trim());
+        }
+        Matcher tm = RAW_TOKEN_PATTERN.matcher(text);
+        if (tm.find()) {
+            String repo = normalizeRepo(fallbackRepo);
+            if (repo.isEmpty()) repo = normalizeRepo(BuildConfig.DEFAULT_GITHUB_REPO);
+            return new ParsedInvite(repo, tm.group(1).trim());
+        }
+        return null;
+    }
+
+    private static void copyShareInvite(Context ctx, Models.PushConfig config) {
+        String repo = normalizeRepo(config.githubRepo);
+        String token = config.githubToken != null ? config.githubToken.trim() : "";
+        if (repo.isEmpty() || token.isEmpty()) {
+            Toast.makeText(ctx, "请先填写并保存 GitHub 仓库与只读 Token", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        String shareMsg = "【Jable 新片助手 · 好友更新口令】\n"
+                + "复制整段消息后，打开 App → 右上角 ⋮ → 检查应用更新，即可一键开启自动更新：\n"
+                + INVITE_PREFIX + repo + "::" + token;
+        ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (cm != null) {
+            cm.setPrimaryClip(ClipData.newPlainText("jable_update_invite", shareMsg));
+            Toast.makeText(ctx, "已复制好友分享口令，直接发给微信好友即可", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -117,7 +182,7 @@ public class AppUpdater {
 
         TextInputLayout tilToken = new TextInputLayout(activity, null,
                 com.google.android.material.R.attr.textInputOutlinedStyle);
-        tilToken.setHint("GitHub Token（公开仓库留空，仅私有仓库需要）");
+        tilToken.setHint("私密更新密钥（粘贴 Token 或整段好友口令）");
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp2.topMargin = dp10;
@@ -129,6 +194,29 @@ public class AppUpdater {
         tilToken.addView(etToken);
         layout.addView(tilToken);
 
+        LinearLayout btnRow = new LinearLayout(activity);
+        btnRow.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout.LayoutParams lpBtns = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lpBtns.topMargin = dp(activity, 6);
+        btnRow.setLayoutParams(lpBtns);
+
+        MaterialButton btnPaste = new MaterialButton(activity, null,
+                com.google.android.material.R.attr.materialButtonOutlinedStyle);
+        btnPaste.setText("从剪贴板粘贴口令");
+        btnPaste.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
+        btnPaste.setOnClickListener(v -> {
+            ParsedInvite inv = detectInviteInClipboard(activity, etRepo.getText() != null ? etRepo.getText().toString() : "");
+            if (inv != null) {
+                if (!inv.repo.isEmpty()) etRepo.setText(inv.repo);
+                etToken.setText(inv.token);
+                Toast.makeText(activity, "已自动识别并填入更新密钥", Toast.LENGTH_SHORT).show();
+            } else {
+                Toast.makeText(activity, "剪贴板中未检测到有效口令或 Token", Toast.LENGTH_SHORT).show();
+            }
+        });
+        btnRow.addView(btnPaste);
+
         MaterialSwitch swAuto = new MaterialSwitch(activity);
         swAuto.setText("打开 App 时每天自动静默检查新版本");
         swAuto.setChecked(config.autoCheckUpdate);
@@ -136,26 +224,34 @@ public class AppUpdater {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp3.topMargin = dp10;
         swAuto.setLayoutParams(lp3);
+
+        layout.addView(btnRow);
         layout.addView(swAuto);
 
         TextView tvHint = new TextView(activity);
-        tvHint.setText("提示：也可直接粘贴完整 GitHub 仓库链接，系统会自动提取「用户名/仓库名」。后续每次在 GitHub 发布新 Release 并上传 APK，手机即可一键覆盖更新。");
+        tvHint.setText("提示：私有仓库需填写只读更新密钥（Contents: Read-only）。你填好后可点「复制口令给朋友」，发给信任的朋友一键导入即可一起自动更新。");
         tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tvHint.setTextColor(ContextCompat.getColor(activity, R.color.text_secondary));
         LinearLayout.LayoutParams lp4 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp4.topMargin = dp10;
+        lp4.topMargin = dp(activity, 8);
         tvHint.setLayoutParams(lp4);
         layout.addView(tvHint);
 
-        new MaterialAlertDialogBuilder(activity)
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(activity)
                 .setTitle("GitHub 自动更新设置")
                 .setView(layout)
                 .setPositiveButton(checkAfterSave ? "保存并检查更新" : "保存设置", (d, w) -> {
                     String rawRepo = etRepo.getText() != null ? etRepo.getText().toString().trim() : "";
+                    String rawToken = etToken.getText() != null ? etToken.getText().toString().trim() : "";
+                    ParsedInvite parsed = parseInviteText(rawToken, rawRepo);
+                    if (parsed != null) {
+                        if (!parsed.repo.isEmpty()) rawRepo = parsed.repo;
+                        rawToken = parsed.token;
+                    }
                     String cleanRepo = normalizeRepo(rawRepo);
                     config.githubRepo = cleanRepo;
-                    config.githubToken = etToken.getText() != null ? etToken.getText().toString().trim() : "";
+                    config.githubToken = rawToken;
                     config.autoCheckUpdate = swAuto.isChecked();
                     WatchlistStore.saveConfig(activity, config);
                     if (cleanRepo.isEmpty()) {
@@ -166,7 +262,79 @@ public class AppUpdater {
                         Toast.makeText(activity, "更新源已保存：" + cleanRepo, Toast.LENGTH_SHORT).show();
                     }
                 })
-                .setNegativeButton("取消", null)
+                .setNegativeButton("取消", null);
+
+        if (config.githubToken != null && !config.githubToken.trim().isEmpty()) {
+            builder.setNeutralButton("复制口令给朋友", (d, w) -> copyShareInvite(activity, config));
+        }
+
+        builder.show();
+    }
+
+    private static void showPrivateInvitePrompt(AppCompatActivity activity, Models.PushConfig config) {
+        ParsedInvite clipInv = detectInviteInClipboard(activity, config.githubRepo);
+        if (clipInv != null && !clipInv.token.isEmpty()) {
+            new MaterialAlertDialogBuilder(activity)
+                    .setTitle("检测到好友更新口令")
+                    .setMessage("已从剪贴板识别到私密更新密钥（仓库：" + clipInv.repo + "），是否一键导入并检查最新版本？")
+                    .setPositiveButton("一键导入并检查", (d, w) -> {
+                        if (!clipInv.repo.isEmpty()) config.githubRepo = clipInv.repo;
+                        config.githubToken = clipInv.token;
+                        WatchlistStore.saveConfig(activity, config);
+                        checkForUpdate(activity, config, true);
+                    })
+                    .setNeutralButton("手动设置", (d, w) -> showRepoSettingsDialog(activity, config, true))
+                    .setNegativeButton("取消", null)
+                    .show();
+            return;
+        }
+
+        int dp16 = dp(activity, 16);
+        int dp10 = dp(activity, 10);
+        LinearLayout box = new LinearLayout(activity);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp16, dp10, dp16, 0);
+
+        TextView tvMsg = new TextView(activity);
+        tvMsg.setText("当前为私密分享版，请输入分享者提供的「好友更新口令」或只读 Token（仅需填写一次，之后自动更新）：");
+        tvMsg.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        tvMsg.setTextColor(ContextCompat.getColor(activity, R.color.text_primary));
+        box.addView(tvMsg);
+
+        TextInputLayout til = new TextInputLayout(activity, null,
+                com.google.android.material.R.attr.textInputOutlinedStyle);
+        til.setHint("粘贴口令或 github_pat_...");
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp10;
+        til.setLayoutParams(lp);
+
+        TextInputEditText et = new TextInputEditText(til.getContext());
+        et.setSingleLine(true);
+        til.addView(et);
+        box.addView(til);
+
+        new MaterialAlertDialogBuilder(activity)
+                .setTitle("开启私密自动更新")
+                .setView(box)
+                .setPositiveButton("确定并检查更新", (d, w) -> {
+                    String raw = et.getText() != null ? et.getText().toString().trim() : "";
+                    if (raw.isEmpty()) {
+                        Toast.makeText(activity, "请先粘贴更新口令或 Token", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    ParsedInvite parsed = parseInviteText(raw, config.githubRepo);
+                    if (parsed != null) {
+                        if (!parsed.repo.isEmpty()) config.githubRepo = parsed.repo;
+                        config.githubToken = parsed.token;
+                    } else {
+                        config.githubToken = raw;
+                    }
+                    WatchlistStore.saveConfig(activity, config);
+                    checkForUpdate(activity, config, true);
+                })
+                .setNeutralButton("高级设置", (d, w) -> showRepoSettingsDialog(activity, config, true))
+                .setNegativeButton("稍后再说", null)
                 .show();
     }
 
@@ -179,11 +347,21 @@ public class AppUpdater {
             return;
         }
 
+        // If user manually checks and hasn't configured a token yet, check if clipboard already has a friend invite!
+        String currentToken = config != null && config.githubToken != null ? config.githubToken.trim() : "";
+        if (manual && currentToken.isEmpty()) {
+            ParsedInvite clipInv = detectInviteInClipboard(activity, repo);
+            if (clipInv != null && !clipInv.token.isEmpty()) {
+                showPrivateInvitePrompt(activity, config);
+                return;
+            }
+        }
+
         if (manual) {
             Toast.makeText(activity, "正在连接 GitHub 检查最新版本...", Toast.LENGTH_SHORT).show();
         }
 
-        final String token = config != null && config.githubToken != null ? config.githubToken.trim() : "";
+        final String token = currentToken;
 
         EXEC.execute(() -> {
             try {
@@ -197,24 +375,33 @@ public class AppUpdater {
                     if (hasNew) {
                         showUpdateAvailableDialog(activity, config, info);
                     } else if (manual) {
-                        new MaterialAlertDialogBuilder(activity)
+                        MaterialAlertDialogBuilder b = new MaterialAlertDialogBuilder(activity)
                                 .setTitle("已是最新版本")
                                 .setMessage("当前版本：v" + BuildConfig.VERSION_NAME
                                         + "\nGitHub 最新版本：" + info.tagName
-                                        + "\n更新源：" + repo)
+                                        + "\n更新源：" + repo
+                                        + (token.isEmpty() ? "" : "\n模式：私密仓库自动更新已就绪"))
                                 .setPositiveButton("知道了", null)
-                                .setNeutralButton("修改更新源", (d, w) -> showRepoSettingsDialog(activity, config, false))
-                                .show();
+                                .setNeutralButton("更新设置", (d, w) -> showRepoSettingsDialog(activity, config, false));
+                        if (!token.isEmpty()) {
+                            b.setNegativeButton("复制口令给朋友", (d, w) -> copyShareInvite(activity, config));
+                        }
+                        b.show();
                     }
                 });
             } catch (Exception e) {
                 if (manual) {
                     String errMsg = e.getMessage() != null ? e.getMessage() : "网络连接失败";
+                    boolean looksPrivateNoToken = token.isEmpty() && errMsg.contains("HTTP 404");
                     MAIN.post(() -> {
                         if (activity.isFinishing() || activity.isDestroyed()) return;
+                        if (looksPrivateNoToken) {
+                            showPrivateInvitePrompt(activity, config);
+                            return;
+                        }
                         new MaterialAlertDialogBuilder(activity)
                                 .setTitle("检查更新失败")
-                                .setMessage(errMsg + "\n\n当前更新源：" + repo + "\n提示：请确认网络可访问 GitHub，且仓库已发布至少一个 Release。")
+                                .setMessage(errMsg + "\n\n当前更新源：" + repo + "\n提示：请确认网络可访问 GitHub，且更新密钥未过期。")
                                 .setPositiveButton("修改更新源", (d, w) -> showRepoSettingsDialog(activity, config, true))
                                 .setNegativeButton("关闭", null)
                                 .show();
@@ -237,10 +424,10 @@ public class AppUpdater {
         try (Response resp = HTTP.newCall(rb.build()).execute()) {
             int code = resp.code();
             if (code == 404) {
-                throw new Exception("未找到该仓库的 Release（HTTP 404），请确认仓库名正确并已发布 Release，或私有仓库已填写只读 Token。");
+                throw new Exception("未找到该仓库的 Release（HTTP 404），请确认仓库名正确或私密仓库已填写只读更新密钥。");
             }
             if (code == 401 || code == 403) {
-                throw new Exception("GitHub 访问受限（HTTP " + code + "），可能是 API 限流或 Token 权限不足。");
+                throw new Exception("更新密钥无效或已过期（HTTP " + code + "），请重新填写有效的只读 Token。");
             }
             if (!resp.isSuccessful() || resp.body() == null) {
                 throw new Exception("GitHub 返回异常状态码：HTTP " + code);
@@ -295,7 +482,9 @@ public class AppUpdater {
 
         if (info.apkDownloadUrl != null && !info.apkDownloadUrl.isEmpty()) {
             b.setPositiveButton("立即下载更新", (d, w) -> startDownloadAndInstall(activity, config, info));
-            b.setNeutralButton("浏览器下载", (d, w) -> BrowserLauncher.openUrl(activity, info.apkDownloadUrl, config));
+            if (config == null || config.githubToken == null || config.githubToken.trim().isEmpty()) {
+                b.setNeutralButton("浏览器下载", (d, w) -> BrowserLauncher.openUrl(activity, info.apkDownloadUrl, config));
+            }
         } else {
             b.setPositiveButton("前往 GitHub 查看", (d, w) -> BrowserLauncher.openUrl(activity, info.htmlUrl, config));
         }
@@ -346,7 +535,6 @@ public class AppUpdater {
             try {
                 File dir = new File(activity.getCacheDir(), "updates");
                 if (!dir.exists()) dir.mkdirs();
-                // Clean old cached APKs
                 File[] oldFiles = dir.listFiles();
                 if (oldFiles != null) {
                     for (File f : oldFiles) {
@@ -431,8 +619,8 @@ public class AppUpdater {
                     new MaterialAlertDialogBuilder(activity)
                             .setTitle("下载更新失败")
                             .setMessage((e.getMessage() != null ? e.getMessage() : "网络中断")
-                                    + "\n\n也可以点击「浏览器下载」手动下载安装。")
-                            .setPositiveButton("浏览器下载", (d, w) -> BrowserLauncher.openUrl(activity, info.apkDownloadUrl, config))
+                                    + "\n\n请确认网络可正常访问 GitHub 后重试。")
+                            .setPositiveButton("重试", (d, w) -> startDownloadAndInstall(activity, config, info))
                             .setNegativeButton("关闭", null)
                             .show();
                 });

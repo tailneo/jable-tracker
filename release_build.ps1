@@ -22,7 +22,8 @@ if (Test-Path (Join-Path $AndroidToolsRoot "jdk17")) {
 
 $gradleText = Get-Content (Join-Path $projDir "app\build.gradle") -Raw
 $verName = "1.0.0"
-if ($gradleText -match 'versionName\s+"([^"]+)"') { $verName = $matches[1] }
+if ($gradleText -match 'defaultVersionName\s*=\s*"([^"]+)"') { $verName = $matches[1] }
+elseif ($gradleText -match 'versionName\s+"([^"]+)"') { $verName = $matches[1] }
 
 $argsList = @("assembleRelease", "--no-daemon")
 if (-not $Online) { $argsList += "--offline" }

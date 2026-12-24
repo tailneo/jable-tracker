@@ -131,8 +131,10 @@ jobs:
     needs: [build-android, build-windows]
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout repository
+      - name: Checkout main branch
         uses: actions/checkout@v4
+        with:
+          ref: main
 
       - name: Download build artifacts
         uses: actions/download-artifact@v4
@@ -145,8 +147,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build-android.outputs.tag }}
         run: |
-          cp "release-assets/JableTracker-${TAG}.apk" "release-assets/JableTracker-latest.apk"
-          cp "release-assets/JableTracker-Windows-${TAG}.exe" "release-assets/JableTracker-Windows-latest.exe"
           ls -lh release-assets/
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
@@ -154,4 +154,49 @@ jobs:
             gh release create "$TAG" release-assets/* \
               --title "Jable 新片助手 $TAG" \
               --generate-notes
+          fi
+
+      - name: Sync versioned download links in README.md
+        env:
+          TAG: ${{ needs.build-android.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+
+          tag = os.environ["TAG"]
+          path = "README.md"
+          with open(path, "r", encoding="utf-8") as f:
+              text = f.read()
+
+          text = re.sub(
+              r"\*\*\[v[0-9A-Za-z._-]+\]\(https://github\.com/tailneo/jable-tracker/releases/tag/v[0-9A-Za-z._-]+\)\*\*",
+              f"**[{tag}](https://github.com/tailneo/jable-tracker/releases/tag/{tag})**",
+              text,
+          )
+          text = re.sub(
+              r"安装包下载（v[0-9A-Za-z._-]+）",
+              f"安装包下载（{tag}）",
+              text,
+          )
+          text = re.sub(
+              r"\[下载 JableTracker-v[0-9A-Za-z._-]+\.apk\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-v[0-9A-Za-z._-]+\.apk\)",
+              f"[下载 JableTracker-{tag}.apk](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-{tag}.apk)",
+              text,
+          )
+          text = re.sub(
+              r"\[下载 JableTracker-Windows-v[0-9A-Za-z._-]+\.exe\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-Windows-v[0-9A-Za-z._-]+\.exe\)",
+              f"[下载 JableTracker-Windows-{tag}.exe](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-Windows-{tag}.exe)",
+              text,
+          )
+
+          with open(path, "w", encoding="utf-8") as f:
+              f.write(text)
+          PY
+
+          if ! git diff --quiet README.md; then
+            git config user.name "tailneo"
+            git config user.email "223778072+tailneo@users.noreply.github.com"
+            git add README.md
+            git commit -m "docs: sync README download links to ${TAG} [skip ci]"
+            git push origin main
           fi

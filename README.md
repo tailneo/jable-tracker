@@ -4,14 +4,14 @@
 
 ## 客户端下载
 
-以下固定直链始终指向**最新正式版**（也可前往 [GitHub Releases](https://github.com/tailneo/jable-tracker/releases/latest) 查看更新日志与历史版本）：
+当前最新版本：**[v1.5.0](https://github.com/tailneo/jable-tracker/releases/tag/v1.5.0)**（[查看全部历史版本 / 最新 Release](https://github.com/tailneo/jable-tracker/releases/latest)）
 
-| 平台 | 适用系统 | 最新版固定直链 |
+| 平台 | 适用系统 | 安装包下载（v1.5.0） |
 | :--- | :--- | :--- |
-| **Android 手机端（APK）** | Android 7.0 – 15 | [下载最新版 Android APK (`JableTracker-latest.apk`)](https://github.com/tailneo/jable-tracker/releases/latest/download/JableTracker-latest.apk) |
-| **Windows 电脑端（EXE）** | Windows 10 / 11（免安装便携版） | [下载最新版 Windows EXE (`JableTracker-Windows-latest.exe`)](https://github.com/tailneo/jable-tracker/releases/latest/download/JableTracker-Windows-latest.exe) |
+| **Android 手机端（APK）** | Android 7.0 – 15 | [下载 JableTracker-v1.5.0.apk](https://github.com/tailneo/jable-tracker/releases/download/v1.5.0/JableTracker-v1.5.0.apk) |
+| **Windows 电脑端（EXE）** | Windows 10 / 11（免安装便携版） | [下载 JableTracker-Windows-v1.5.0.exe](https://github.com/tailneo/jable-tracker/releases/download/v1.5.0/JableTracker-Windows-v1.5.0.exe) |
 
-> 提示：每次通过 GitHub Actions 发版时都会自动同步更新上述固定直链对应的最新安装包（同时保留带版本号的归档安装包），点击即可直接下载最新版。
+> 提示：所有安装包均保留完整版本号后缀；每次通过 GitHub Actions 发布新版本后，会自动将上方 `README.md` 中的带版本号直链同步更新为最新版本。
 
 ## 更新日志
 
@@ -23,7 +23,7 @@
   - 在 `README.md` 新增完整版本更新信息。
 - **v1.4.1**
   - **Windows 端影片介绍新增封面预览**：底部「影片中文介绍」面板左侧新增异步封面展示（优先高清封面 + 本地内存缓存），支持点击封面弹出高清大图窗口。
-  - **云端发版自动同步固定直链**：GitHub Actions 每次发版自动生成并同步 `JableTracker-latest.apk` 与 `JableTracker-Windows-latest.exe`。
+  - **云端发版自动同步下载链接**：GitHub Actions 每次发版保持安装包带版本号后缀（`JableTracker-vX.Y.Z.apk` / `JableTracker-Windows-vX.Y.Z.exe`），并自动同步更新 `README.md` 中的版本号直链。
 - **v1.4.0**
   - 双端新增 Jable 公开索引核验与未收录自动过滤、一键直达默认浏览器播放、标题与简介自动中文化。
 - **v1.3.1**
@@ -67,7 +67,7 @@ git push origin v1.4.0
 GitHub Actions 云端会自动完成：
 1. 自动按标签号递增 `versionName` 与 `versionCode`，使用正式密钥编译并校验 **Android Release APK**；
 2. 在 Windows 云端编译 **Windows 便携版 `.exe`**；
-3. 自动创建 GitHub Release 并上传 `JableTracker-v1.4.0.apk` 与 `JableTracker-Windows-v1.4.0.exe`（同时自动同步固定最新版直链 `JableTracker-latest.apk` 与 `JableTracker-Windows-latest.exe`）；
+3. 自动创建 GitHub Release 并上传带版本号的 `JableTracker-vX.Y.Z.apk` 与 `JableTracker-Windows-vX.Y.Z.exe`，同时自动同步更新 `README.md` 中的下载链接版本号；
 4. 几分钟后手机打开 App 即可直接收到新版本更新弹窗！
 
 *(也可以直接在 GitHub 网页的 **Actions → Build & Publish Release → Run workflow** 手动触发云端编译发版。)*

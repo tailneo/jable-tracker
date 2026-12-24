@@ -179,13 +179,13 @@ jobs:
               text,
           )
           text = re.sub(
-              r"\[下载 JableTracker-v[0-9A-Za-z._-]+\.apk\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-v[0-9A-Za-z._-]+\.apk\)",
-              f"[下载 JableTracker-{tag}.apk](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-{tag}.apk)",
+              r"\[(?:下载\s+)?(?:JableTracker-v[0-9A-Za-z._-]+|J助手)\.apk\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-v[0-9A-Za-z._-]+\.apk\)",
+              f"[J助手.apk](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-{tag}.apk)",
               text,
           )
           text = re.sub(
-              r"\[下载 JableTracker-(?:Windows-)?v[0-9A-Za-z._-]+\.exe\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-(?:Windows-)?v[0-9A-Za-z._-]+\.exe\)",
-              f"[下载 JableTracker-{tag}.exe](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-{tag}.exe)",
+              r"\[(?:下载\s+)?(?:JableTracker-(?:Windows-)?v[0-9A-Za-z._-]+|J助手)\.exe\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-(?:Windows-)?v[0-9A-Za-z._-]+\.exe\)",
+              f"[J助手.exe](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-{tag}.exe)",
               text,
           )
 

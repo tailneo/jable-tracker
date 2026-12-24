@@ -789,7 +789,7 @@ namespace JableTop20Tracker
         static readonly Regex RxRookieCue = new Regex(@"(新人|デビュー|DEBUT|初撮り|初登場|専属)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxSublinkAnchor = new Regex(@"<a\b[^>]*>([^<]+)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        static bool IsWithinOneMonthRookieWindow(string relDate, bool includeUpcoming, bool isNewBadge, bool isReserve)
+        static bool IsWithinRookieWindow(string relDate, bool includeUpcoming, bool isNewBadge, bool isReserve)
         {
             if (isReserve && !includeUpcoming) return false;
             DateTime dt;
@@ -797,8 +797,8 @@ namespace JableTop20Tracker
                 DateTime.TryParseExact(relDate.Trim(), "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
             {
                 DateTime today = DateTime.Today;
-                DateTime minDate = today.AddDays(-31);
-                DateTime maxDate = includeUpcoming ? today.AddDays(31) : today.AddDays(1);
+                DateTime minDate = today.AddDays(-185); // 近半年（约6个月）
+                DateTime maxDate = includeUpcoming ? today.AddDays(45) : today.AddDays(1);
                 return dt >= minDate && dt <= maxDate;
             }
             return isNewBadge || (isReserve && includeUpcoming);
@@ -829,142 +829,214 @@ namespace JableTop20Tracker
             return true;
         }
 
+        static readonly ActressInfo[] FeaturedRookies = new[]
+        {
+            new ActressInfo { rank = 1, name = "桐谷エマ", jpName = "桐谷エマ", modelUrl = "-" },
+            new ActressInfo { rank = 2, name = "一宮留衣", jpName = "一宮るい", modelUrl = "-" }
+        };
+
         public static List<VideoItem> FetchRookies(WatchlistData wl, PushConfig cfg, Action<int, int, string> onProgress, Action<string> log)
         {
             var seenSet = new HashSet<string>(wl != null && wl.seenVideoCodes != null ? wl.seenVideoCodes : new List<string>(), StringComparer.OrdinalIgnoreCase);
             var byCode = new Dictionary<string, VideoItem>(StringComparer.OrdinalIgnoreCase);
             var actressCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-            int maxRookies = 30;
+            int maxRookies = 80;
             int rankCounter = 0;
 
+            string encRookie = Uri.EscapeDataString("新人");
             var dmmSources = new[]
             {
-                new { Name = "FANZA出道人气榜", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=ranking/", RequireCue = false },
-                new { Name = "FANZA出道发售榜", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=date/", RequireCue = false },
-                new { Name = "DMM新人检索", Url = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + Uri.EscapeDataString("新人") + "/sort=date/", RequireCue = true }
+                new { Name = "FANZA出道人气榜 P1", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=ranking/", RequireCue = false },
+                new { Name = "FANZA出道人气榜 P2", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=ranking/page=2/", RequireCue = false },
+                new { Name = "FANZA出道发售榜 P1", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=date/", RequireCue = false },
+                new { Name = "FANZA出道发售榜 P2", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=date/page=2/", RequireCue = false },
+                new { Name = "FANZA出道发售榜 P3", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=date/page=3/", RequireCue = false },
+                new { Name = "DMM新人检索 P1", Url = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encRookie + "/sort=date/", RequireCue = true },
+                new { Name = "DMM新人检索 P2", Url = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encRookie + "/sort=date/page=2/", RequireCue = true }
             };
 
-            int totalSteps = dmmSources.Length + 1;
+            int totalSteps = FeaturedRookies.Length + dmmSources.Length + 1;
             int doneSteps = 0;
 
-            foreach (var src in dmmSources)
+            // Step 1: Featured spotlight rookies (parallel fetch so key rising actresses like 桐谷エマ / 一宮留衣 are always tracked)
+            var featuredCfg = new PushConfig
             {
+                includeUpcoming = cfg == null || cfg.includeUpcoming,
+                maxPerActress = 4
+            };
+            var featuredResults = new List<VideoItem>[FeaturedRookies.Length];
+            var featuredTasks = Enumerable.Range(0, FeaturedRookies.Length).Select(idx => Task.Run(() =>
+            {
+                var a = FeaturedRookies[idx];
                 try
                 {
-                    string html = HttpGet(src.Url, "age_check_done=1", 9000);
-                    if (!string.IsNullOrEmpty(html))
-                    {
-                        foreach (Match liM in RxLi.Matches(html))
-                        {
-                            if (byCode.Count >= maxRookies) break;
-                            string li = liM.Value;
-                            var cidM = RxCid.Match(li);
-                            if (!cidM.Success) continue;
-
-                            string rawCid = cidM.Groups[1].Value;
-                            string code = NormalizeCid(rawCid);
-                            if (code == null) continue;
-
-                            string subHtml = "";
-                            string sublink = "";
-                            var subM = RxSublink.Match(li);
-                            if (subM.Success)
-                            {
-                                subHtml = subM.Groups[1].Value;
-                                sublink = CleanText(subHtml);
-                            }
-
-                            string title = "";
-                            var txtM = RxDmmTxt.Match(li);
-                            if (txtM.Success) title = CleanText(txtM.Groups[1].Value);
-                            if (string.IsNullOrEmpty(title))
-                            {
-                                var altM = RxImgAlt.Match(li);
-                                if (altM.Success) title = CleanText(altM.Groups[1].Value);
-                            }
-
-                            if (RxCompilation.IsMatch(title ?? "")) continue;
-                            if (src.RequireCue && !RxRookieCue.IsMatch(title ?? "")) continue;
-
-                            bool isReserve = li.IndexOf("statusbox-st-reserve", StringComparison.OrdinalIgnoreCase) >= 0;
-                            bool isNewBadge = li.IndexOf("ico-st-new", StringComparison.OrdinalIgnoreCase) >= 0;
-
-                            string relDate = "";
-                            var rdM = RxReleaseDate.Match(li);
-                            if (rdM.Success) relDate = rdM.Groups[1].Value;
-
-                            if (!IsWithinOneMonthRookieWindow(relDate, cfg.includeUpcoming, isNewBadge, isReserve))
-                                continue;
-
-                            string actressName = ExtractRookieActressName(subHtml, sublink, title);
-                            if (actressName == "潜力新人" && !RxRookieCue.IsMatch(title ?? ""))
-                                continue;
-
-                            string cover = "";
-                            var imgM = RxImgSrc.Match(li);
-                            if (imgM.Success)
-                            {
-                                cover = imgM.Groups[1].Value;
-                                if (cover.StartsWith("//")) cover = "https:" + cover;
-                            }
-
-                            bool isLimitedDup = rawCid.StartsWith("tk", StringComparison.OrdinalIgnoreCase)
-                                || rawCid.StartsWith("k9", StringComparison.OrdinalIgnoreCase)
-                                || rawCid.StartsWith("9", StringComparison.OrdinalIgnoreCase);
-
-                            if (byCode.ContainsKey(code))
-                            {
-                                if (!isLimitedDup)
-                                {
-                                    if (!string.IsNullOrEmpty(title)) byCode[code].Title = title;
-                                    if (!string.IsNullOrEmpty(relDate)) byCode[code].ReleaseDate = relDate;
-                                    if (!string.IsNullOrEmpty(cover)) byCode[code].CoverUrl = cover;
-                                    if (actressName != "潜力新人") byCode[code].ActressName = actressName;
-                                    byCode[code].DetailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/";
-                                }
-                                continue;
-                            }
-
-                            int prevCnt;
-                            if (actressName != "潜力新人" && actressCounts.TryGetValue(actressName, out prevCnt) && prevCnt >= 2)
-                                continue;
-
-                            rankCounter++;
-                            if (actressName != "潜力新人")
-                                actressCounts[actressName] = (actressCounts.ContainsKey(actressName) ? actressCounts[actressName] : 0) + 1;
-
-                            byCode[code] = new VideoItem
-                            {
-                                ActressRank = rankCounter,
-                                ActressName = actressName,
-                                ActressJpName = actressName,
-                                Code = code,
-                                Title = title,
-                                StatusTag = isReserve ? "新人预约" : "近1月新人",
-                                ReleaseDate = string.IsNullOrEmpty(relDate) ? (isNewBadge ? "最新出道" : "-") : relDate,
-                                Source = "DMM新人",
-                                DetailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/",
-                                CoverUrl = cover,
-                                JableMatchState = "pending",
-                                IsNew = !seenSet.Contains(code)
-                            };
-                        }
-                    }
+                    featuredResults[idx] = FetchForActress(a, seenSet, featuredCfg, log);
                 }
                 catch (Exception ex)
                 {
-                    if (log != null) log(string.Format("[实力新人/{0}] 检索失败: {1}", src.Name, ex.Message));
+                    if (log != null) log(string.Format("[实力新人/{0}] 检索失败: {1}", a.name, ex.Message));
+                    featuredResults[idx] = new List<VideoItem>();
                 }
-                doneSteps++;
-                if (onProgress != null) onProgress(doneSteps, totalSteps, src.Name);
+                int d = Interlocked.Increment(ref doneSteps);
+                if (onProgress != null) onProgress(d, totalSteps, a.name);
+            })).ToArray();
+            Task.WaitAll(featuredTasks);
+
+            for (int i = 0; i < FeaturedRookies.Length; i++)
+            {
+                var items = featuredResults[i];
+                if (items == null) continue;
+                int kept = 0;
+                foreach (var it in items)
+                {
+                    if (kept >= 3 || byCode.Count >= maxRookies) break;
+                    if (byCode.ContainsKey(it.Code)) continue;
+                    rankCounter++;
+                    it.ActressRank = rankCounter;
+                    it.StatusTag = it.StatusTag == "预约" ? "新人预约" : "实力新人";
+                    it.Source = "重点新人";
+                    it.JableMatchState = "pending";
+                    byCode[it.Code] = it;
+                    actressCounts[it.ActressName] = (actressCounts.ContainsKey(it.ActressName) ? actressCounts[it.ActressName] : 0) + 1;
+                    if (!string.IsNullOrWhiteSpace(it.ActressJpName) && !string.Equals(it.ActressJpName, it.ActressName, StringComparison.OrdinalIgnoreCase))
+                        actressCounts[it.ActressJpName] = (actressCounts.ContainsKey(it.ActressJpName) ? actressCounts[it.ActressJpName] : 0) + 1;
+                    kept++;
+                }
             }
 
-            // Fallback / supplement from AV-Wiki rookie search if DMM returned fewer than 12 items
-            if (byCode.Count < 12)
+            // Step 2: Concurrently fetch DMM debut rankings & 6-month release pages
+            var htmlPages = new string[dmmSources.Length];
+            var sem = new SemaphoreSlim(4);
+            var pageTasks = Enumerable.Range(0, dmmSources.Length).Select(idx => Task.Run(() =>
+            {
+                sem.Wait();
+                try
+                {
+                    htmlPages[idx] = HttpGet(dmmSources[idx].Url, "age_check_done=1", 9000);
+                }
+                catch (Exception ex)
+                {
+                    if (log != null) log(string.Format("[实力新人/{0}] 检索失败: {1}", dmmSources[idx].Name, ex.Message));
+                    htmlPages[idx] = "";
+                }
+                finally
+                {
+                    sem.Release();
+                    int d = Interlocked.Increment(ref doneSteps);
+                    if (onProgress != null) onProgress(d, totalSteps, dmmSources[idx].Name);
+                }
+            })).ToArray();
+            Task.WaitAll(pageTasks);
+
+            for (int idx = 0; idx < dmmSources.Length; idx++)
+            {
+                var src = dmmSources[idx];
+                string html = htmlPages[idx];
+                if (string.IsNullOrEmpty(html)) continue;
+
+                foreach (Match liM in RxLi.Matches(html))
+                {
+                    if (byCode.Count >= maxRookies) break;
+                    string li = liM.Value;
+                    var cidM = RxCid.Match(li);
+                    if (!cidM.Success) continue;
+
+                    string rawCid = cidM.Groups[1].Value;
+                    string code = NormalizeCid(rawCid);
+                    if (code == null) continue;
+
+                    string subHtml = "";
+                    string sublink = "";
+                    var subM = RxSublink.Match(li);
+                    if (subM.Success)
+                    {
+                        subHtml = subM.Groups[1].Value;
+                        sublink = CleanText(subHtml);
+                    }
+
+                    string title = "";
+                    var txtM = RxDmmTxt.Match(li);
+                    if (txtM.Success) title = CleanText(txtM.Groups[1].Value);
+                    if (string.IsNullOrEmpty(title))
+                    {
+                        var altM = RxImgAlt.Match(li);
+                        if (altM.Success) title = CleanText(altM.Groups[1].Value);
+                    }
+
+                    if (RxCompilation.IsMatch(title ?? "")) continue;
+                    if (src.RequireCue && !RxRookieCue.IsMatch(title ?? "")) continue;
+
+                    bool isReserve = li.IndexOf("statusbox-st-reserve", StringComparison.OrdinalIgnoreCase) >= 0;
+                    bool isNewBadge = li.IndexOf("ico-st-new", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                    string relDate = "";
+                    var rdM = RxReleaseDate.Match(li);
+                    if (rdM.Success) relDate = rdM.Groups[1].Value;
+
+                    if (!IsWithinRookieWindow(relDate, cfg == null || cfg.includeUpcoming, isNewBadge, isReserve))
+                        continue;
+
+                    string actressName = ExtractRookieActressName(subHtml, sublink, title);
+                    if (actressName == "潜力新人" && !RxRookieCue.IsMatch(title ?? ""))
+                        continue;
+
+                    string cover = "";
+                    var imgM = RxImgSrc.Match(li);
+                    if (imgM.Success)
+                    {
+                        cover = imgM.Groups[1].Value;
+                        if (cover.StartsWith("//")) cover = "https:" + cover;
+                    }
+
+                    bool isLimitedDup = rawCid.StartsWith("tk", StringComparison.OrdinalIgnoreCase)
+                        || rawCid.StartsWith("k9", StringComparison.OrdinalIgnoreCase)
+                        || rawCid.StartsWith("9", StringComparison.OrdinalIgnoreCase);
+
+                    if (byCode.ContainsKey(code))
+                    {
+                        if (!isLimitedDup)
+                        {
+                            if (!string.IsNullOrEmpty(title)) byCode[code].Title = title;
+                            if (!string.IsNullOrEmpty(relDate)) byCode[code].ReleaseDate = relDate;
+                            if (!string.IsNullOrEmpty(cover)) byCode[code].CoverUrl = cover;
+                            if (actressName != "潜力新人" && byCode[code].ActressName == "潜力新人") byCode[code].ActressName = actressName;
+                            byCode[code].DetailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/";
+                        }
+                        continue;
+                    }
+
+                    int prevCnt;
+                    if (actressName != "潜力新人" && actressCounts.TryGetValue(actressName, out prevCnt) && prevCnt >= 3)
+                        continue;
+
+                    rankCounter++;
+                    if (actressName != "潜力新人")
+                        actressCounts[actressName] = (actressCounts.ContainsKey(actressName) ? actressCounts[actressName] : 0) + 1;
+
+                    byCode[code] = new VideoItem
+                    {
+                        ActressRank = rankCounter,
+                        ActressName = actressName,
+                        ActressJpName = actressName,
+                        Code = code,
+                        Title = title,
+                        StatusTag = isReserve ? "新人预约" : "实力新人",
+                        ReleaseDate = string.IsNullOrEmpty(relDate) ? (isNewBadge ? "最新出道" : "-") : relDate,
+                        Source = "DMM新人",
+                        DetailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/",
+                        CoverUrl = cover,
+                        JableMatchState = "pending",
+                        IsNew = !seenSet.Contains(code)
+                    };
+                }
+            }
+
+            // Step 3: Fallback / supplement from AV-Wiki rookie search if fewer than 25 items
+            if (byCode.Count < 25)
             {
                 try
                 {
-                    string avwUrl = "https://av-wiki.net/?s=" + Uri.EscapeDataString("新人");
+                    string avwUrl = "https://av-wiki.net/?s=" + encRookie;
                     string avwHtml = HttpGet(avwUrl, "", 8000);
                     if (!string.IsNullOrEmpty(avwHtml))
                     {
@@ -997,7 +1069,7 @@ namespace JableTop20Tracker
 
                             string actressName = IsValidActressName(actText) ? actText : "潜力新人";
                             int prevCnt;
-                            if (actressName != "潜力新人" && actressCounts.TryGetValue(actressName, out prevCnt) && prevCnt >= 2)
+                            if (actressName != "潜力新人" && actressCounts.TryGetValue(actressName, out prevCnt) && prevCnt >= 3)
                                 continue;
 
                             string cover = "";
@@ -1019,7 +1091,7 @@ namespace JableTop20Tracker
                                 ActressJpName = actressName,
                                 Code = code,
                                 Title = title,
-                                StatusTag = "近1月新人",
+                                StatusTag = "实力新人",
                                 ReleaseDate = "近期出道",
                                 Source = "AVWiki新人",
                                 DetailUrl = detail,
@@ -1035,8 +1107,8 @@ namespace JableTop20Tracker
                     if (log != null) log("[实力新人/AV-Wiki] 检索失败: " + ex.Message);
                 }
             }
-            doneSteps++;
-            if (onProgress != null) onProgress(doneSteps, totalSteps, "实力新人汇总");
+            Interlocked.Increment(ref doneSteps);
+            if (onProgress != null) onProgress(totalSteps, totalSteps, "实力新人汇总");
 
             return byCode.Values
                 .OrderByDescending(x => x.IsNew)
@@ -2854,12 +2926,13 @@ namespace JableTop20Tracker
     {
         Button btnCheck, btnMarkSeen, btnPush, btnEngine, btnReport, btnEditList, btnSchedule;
         Button btnTabTop20, btnTabRookies;
-        Button btnDetailPlay, btnToggleLang;
+        Button btnDetailPlay, btnToggleLang, btnDetailCopyCode;
         CheckBox chkOnlyNew, chkOnlyJable, chkUpcoming;
         TextBox txtFilter, txtDetailIntro;
         ProgressBar progressBar;
-        Label lblStatus, lblDetailHeader, lblCoverHint, lblModuleHint;
+        Label lblStatus, lblDetailHeader, lblDetailMeta, lblCoverHint, lblModuleHint;
         PictureBox picDetailCover;
+        SplitContainer mainSplit;
         ToolTip statusTip;
         DataGridView grid;
 
@@ -2868,7 +2941,7 @@ namespace JableTop20Tracker
         List<VideoItem> top20Items = new List<VideoItem>();
         List<VideoItem> rookieItems = new List<VideoItem>();
         List<VideoItem> allItems = new List<VideoItem>();
-        int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人（近1个月）
+        int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人
         bool rookieLoaded = false;
         bool isRunning = false;
         bool showOriginalJp = false;
@@ -2949,7 +3022,7 @@ namespace JableTop20Tracker
             btnTabTop20.Padding = UiScale.P(14, 4, 14, 4);
             btnTabTop20.Click += async (s, e) => await SwitchModuleAsync(0);
 
-            btnTabRookies = MakeButton("✦ 实力新人（近1个月）", Color.White, Color.FromArgb(51, 65, 85));
+            btnTabRookies = MakeButton("✦ 实力新人", Color.White, Color.FromArgb(51, 65, 85));
             btnTabRookies.MinimumSize = UiScale.Sz(0, 34);
             btnTabRookies.Padding = UiScale.P(14, 4, 14, 4);
             btnTabRookies.Click += async (s, e) => await SwitchModuleAsync(1);
@@ -3000,7 +3073,7 @@ namespace JableTop20Tracker
             txtFilter = new TextBox { Width = UiScale.S(200), Margin = UiScale.P(0, 2, 14, 2) };
             txtFilter.TextChanged += (s, e) => RefreshGrid();
 
-            var lblTip = new Label { Text = "提示：点「▶ 播放」或双击行直达 Jable；下方查看中文影片简介", AutoSize = true, ForeColor = Color.FromArgb(100, 116, 139), Margin = UiScale.P(4, 6, 0, 4) };
+            var lblTip = new Label { Text = "提示：左侧点选影片，右侧查看封面图与中文介绍并播放（双击列表行也可直接播放）", AutoSize = true, ForeColor = Color.FromArgb(100, 116, 139), Margin = UiScale.P(4, 6, 0, 4) };
 
             filterPanel.Controls.AddRange(new Control[] { chkOnlyNew, chkOnlyJable, chkUpcoming, lblSearch, txtFilter, lblTip });
 
@@ -3046,40 +3119,10 @@ namespace JableTop20Tracker
             };
             grid.EnableHeadersVisualStyles = false;
 
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 12 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 15 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 11 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售/状态", FillWeight = 11 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Title", HeaderText = "影片标题（中文）", FillWeight = 42 });
-            grid.Columns.Add(new DataGridViewButtonColumn
-            {
-                Name = "PlayBtn",
-                HeaderText = "播放",
-                Text = "▶ 播放",
-                UseColumnTextForButtonValue = true,
-                FlatStyle = FlatStyle.Flat,
-                FillWeight = 9,
-                DefaultCellStyle = new DataGridViewCellStyle
-                {
-                    BackColor = Color.FromArgb(37, 99, 235),
-                    ForeColor = Color.White,
-                    SelectionBackColor = Color.FromArgb(29, 78, 216),
-                    SelectionForeColor = Color.White,
-                    Alignment = DataGridViewContentAlignment.MiddleCenter,
-                    Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
-                    Padding = UiScale.P(4, 4, 4, 4)
-                }
-            });
-
-            grid.CellContentClick += (s, e) =>
-            {
-                if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
-                if (grid.Columns[e.ColumnIndex].Name == "PlayBtn")
-                {
-                    var it = grid.Rows[e.RowIndex].Tag as VideoItem;
-                    if (it != null) OpenUrl(it.JableUrl);
-                }
-            };
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 24 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 32 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 23 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售/状态", FillWeight = 21 });
 
             grid.CellDoubleClick += (s, e) =>
             {
@@ -3118,32 +3161,30 @@ namespace JableTop20Tracker
             });
             grid.ContextMenuStrip = ctx;
 
-            // Detail Preview Panel (Cover Image + Chinese Title & Introduction + Play Button)
-            var detailPanel = new Panel
-            {
-                Dock = DockStyle.Bottom,
-                Height = UiScale.S(184),
-                BackColor = Color.FromArgb(248, 250, 252),
-                Padding = UiScale.P(14, 8, 14, 8)
-            };
-            var detailBorder = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Color.FromArgb(203, 213, 225) };
-
-            var detailLayout = new TableLayoutPanel
+            // Master-Detail Split Layout: Left = Compact 4-column list, Right = Spacious Cover + Chinese Intro + Play Button
+            mainSplit = new SplitContainer
             {
                 Dock = DockStyle.Fill,
-                ColumnCount = 2,
-                RowCount = 1,
-                BackColor = Color.Transparent,
-                Margin = Padding.Empty
+                Orientation = Orientation.Vertical,
+                BackColor = Color.FromArgb(226, 232, 240),
+                SplitterWidth = UiScale.S(5)
             };
-            detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UiScale.S(238)));
-            detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            detailLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+            mainSplit.Panel1.BackColor = Color.White;
+            mainSplit.Panel2.BackColor = Color.FromArgb(248, 250, 252);
+            mainSplit.Panel1.Controls.Add(grid);
+
+            var detailPanel = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(248, 250, 252),
+                Padding = UiScale.P(14, 12, 14, 12)
+            };
 
             var coverFrame = new Panel
             {
-                Dock = DockStyle.Fill,
-                Margin = UiScale.P(0, 2, 12, 2),
+                Dock = DockStyle.Top,
+                Height = UiScale.S(290),
+                Margin = Padding.Empty,
                 Padding = new Padding(1),
                 BackColor = Color.FromArgb(203, 213, 225)
             };
@@ -3160,46 +3201,67 @@ namespace JableTop20Tracker
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Color.Transparent,
                 ForeColor = Color.FromArgb(148, 163, 184),
-                Font = new Font("Microsoft YaHei UI", 9f),
-                Text = "封面预览"
+                Font = new Font("Microsoft YaHei UI", 10f),
+                Text = "封面预览（选中左侧任意影片加载高清封面）"
             };
             picDetailCover.Controls.Add(lblCoverHint);
             picDetailCover.Click += (s, e) => ShowCoverLightbox();
             coverFrame.Controls.Add(picDetailCover);
 
-            var detailRight = new Panel
-            {
-                Dock = DockStyle.Fill,
-                BackColor = Color.Transparent,
-                Margin = Padding.Empty
-            };
-
-            var detailHeader = new TableLayoutPanel
+            var detailInfoHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(36),
-                ColumnCount = 2,
-                BackColor = Color.Transparent,
-                Margin = Padding.Empty
+                Height = UiScale.S(78),
+                Padding = UiScale.P(0, 10, 0, 6),
+                BackColor = Color.Transparent
             };
-            detailHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
-            detailHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
 
             lblDetailHeader = new Label
             {
-                Dock = DockStyle.Fill,
-                TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                Dock = DockStyle.Top,
+                Height = UiScale.S(42),
+                TextAlign = ContentAlignment.TopLeft,
+                Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
                 AutoEllipsis = true,
-                Text = "影片中文介绍（点击上方列表任意影片查看详情）"
+                Text = "影片中文介绍（点击左侧列表任意影片查看详情）"
             };
 
-            var detailBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+            lblDetailMeta = new Label
+            {
+                Dock = DockStyle.Bottom,
+                Height = UiScale.S(22),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = Color.FromArgb(100, 116, 139),
+                AutoEllipsis = true,
+                Text = "选中影片后显示番号、女优、发售日期与 Jable 收录状态"
+            };
+            detailInfoHeader.Controls.Add(lblDetailHeader);
+            detailInfoHeader.Controls.Add(lblDetailMeta);
+
+            var detailActionBar = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Bottom,
+                Height = UiScale.S(48),
+                Padding = UiScale.P(0, 8, 0, 0),
+                BackColor = Color.Transparent,
+                WrapContents = false
+            };
+
+            btnDetailPlay = MakeButton("▶ 浏览器打开 Jable 播放", Color.FromArgb(37, 99, 235), Color.White);
+            btnDetailPlay.MinimumSize = UiScale.Sz(0, 36);
+            btnDetailPlay.Padding = UiScale.P(16, 5, 16, 5);
+            btnDetailPlay.Margin = UiScale.P(0, 0, 10, 0);
+            btnDetailPlay.Font = new Font("Microsoft YaHei UI", 9.8f, FontStyle.Bold);
+            btnDetailPlay.Enabled = false;
+            btnDetailPlay.Click += (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); };
+
             btnToggleLang = MakeButton("查看日文原文", Color.White, Color.FromArgb(51, 65, 85));
-            btnToggleLang.MinimumSize = UiScale.Sz(0, 30);
-            btnToggleLang.Padding = UiScale.P(10, 3, 10, 3);
-            btnToggleLang.Margin = UiScale.P(6, 2, 6, 0);
+            btnToggleLang.MinimumSize = UiScale.Sz(0, 36);
+            btnToggleLang.Padding = UiScale.P(12, 5, 12, 5);
+            btnToggleLang.Margin = UiScale.P(0, 0, 10, 0);
+            btnToggleLang.FlatAppearance.BorderSize = 1;
             btnToggleLang.Click += (s, e) =>
             {
                 showOriginalJp = !showOriginalJp;
@@ -3207,17 +3269,25 @@ namespace JableTop20Tracker
                 UpdateDetailPanel();
             };
 
-            btnDetailPlay = MakeButton("▶ 浏览器打开 Jable 播放", Color.FromArgb(37, 99, 235), Color.White);
-            btnDetailPlay.MinimumSize = UiScale.Sz(0, 30);
-            btnDetailPlay.Padding = UiScale.P(12, 3, 12, 3);
-            btnDetailPlay.Margin = UiScale.P(0, 2, 0, 0);
-            btnDetailPlay.Enabled = false;
-            btnDetailPlay.Click += (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); };
+            btnDetailCopyCode = MakeButton("复制番号", Color.White, Color.FromArgb(51, 65, 85));
+            btnDetailCopyCode.MinimumSize = UiScale.Sz(0, 36);
+            btnDetailCopyCode.Padding = UiScale.P(12, 5, 12, 5);
+            btnDetailCopyCode.Margin = Padding.Empty;
+            btnDetailCopyCode.FlatAppearance.BorderSize = 1;
+            btnDetailCopyCode.Enabled = false;
+            btnDetailCopyCode.Click += (s, e) =>
+            {
+                var it = SelectedItem();
+                if (it != null && !string.IsNullOrWhiteSpace(it.Code))
+                {
+                    Clipboard.SetText(it.Code);
+                    UpdateStatus("已复制番号：" + it.Code);
+                }
+            };
 
-            detailBtns.Controls.Add(btnToggleLang);
-            detailBtns.Controls.Add(btnDetailPlay);
-            detailHeader.Controls.Add(lblDetailHeader, 0, 0);
-            detailHeader.Controls.Add(detailBtns, 1, 0);
+            detailActionBar.Controls.Add(btnDetailPlay);
+            detailActionBar.Controls.Add(btnToggleLang);
+            detailActionBar.Controls.Add(btnDetailCopyCode);
 
             txtDetailIntro = new TextBox
             {
@@ -3228,18 +3298,16 @@ namespace JableTop20Tracker
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = Color.White,
                 ForeColor = Color.FromArgb(51, 65, 85),
-                Font = new Font("Microsoft YaHei UI", 9.5f),
-                Text = "选中任意影片后，这里会显示封面图片、翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。"
+                Font = new Font("Microsoft YaHei UI", 9.8f),
+                Text = "选中左侧任意影片后，这里会展示高清封面图片、完整中文标题、翻译好的中文简介与一键播放按钮。"
             };
 
-            detailRight.Controls.Add(txtDetailIntro);
-            detailRight.Controls.Add(detailHeader);
-
-            detailLayout.Controls.Add(coverFrame, 0, 0);
-            detailLayout.Controls.Add(detailRight, 1, 0);
-
-            detailPanel.Controls.Add(detailLayout);
-            detailPanel.Controls.Add(detailBorder);
+            // Dock order inside detailPanel: Fill first, then Top/Bottom inner-to-outer
+            detailPanel.Controls.Add(txtDetailIntro);
+            detailPanel.Controls.Add(detailInfoHeader);
+            detailPanel.Controls.Add(coverFrame);
+            detailPanel.Controls.Add(detailActionBar);
+            mainSplit.Panel2.Controls.Add(detailPanel);
 
             var bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = UiScale.S(46), BackColor = Color.White, Padding = UiScale.P(14, 9, 14, 9) };
             progressBar = new ProgressBar { Dock = DockStyle.Right, Width = UiScale.S(180), Style = ProgressBarStyle.Continuous };
@@ -3257,13 +3325,29 @@ namespace JableTop20Tracker
             bottomPanel.Controls.Add(lblStatus);
             bottomPanel.Controls.Add(progressBar);
 
-            Controls.Add(grid);
-            Controls.Add(detailPanel);
+            Controls.Add(mainSplit);
             Controls.Add(filterPanel);
             Controls.Add(modulePanel);
             Controls.Add(topPanel);
             Controls.Add(bottomPanel);
             UpdateModuleTabStyles();
+
+            Shown += (s, e) =>
+            {
+                try
+                {
+                    int w = mainSplit.Width;
+                    if (w > UiScale.S(700))
+                    {
+                        mainSplit.Panel1MinSize = UiScale.S(340);
+                        mainSplit.Panel2MinSize = UiScale.S(380);
+                        int target = (int)(w * 0.44);
+                        int clamped = Math.Max(mainSplit.Panel1MinSize, Math.Min(w - mainSplit.Panel2MinSize - mainSplit.SplitterWidth, target));
+                        mainSplit.SplitterDistance = clamped;
+                    }
+                }
+                catch { }
+            };
         }
 
         void UpdateModuleTabStyles()
@@ -3281,7 +3365,7 @@ namespace JableTop20Tracker
             if (lblModuleHint != null)
             {
                 lblModuleHint.Text = isRookie
-                    ? "当前模块：实力新人（仅收录近 1 个月潜力新人女优，支持与 Top20 相同的 Jable 核验、翻译、封面与推送）"
+                    ? "当前模块：实力新人（收录近半年潜力新人与重点新秀，支持与 Top20 相同的 Jable 核验、翻译、封面与推送）"
                     : "当前模块：Top20 女优（追踪自定义关注名单近期新作与预约）";
             }
         }
@@ -3307,7 +3391,7 @@ namespace JableTop20Tracker
             }
             else
             {
-                string modName = activeModule == 1 ? "实力新人（近1个月）" : "Top20 女优";
+                string modName = activeModule == 1 ? "实力新人" : "Top20 女优";
                 UpdateStatus(string.Format("已切换至「{0}」：当前已缓存 {1} 部作品（未看新片 {2} 部）。", modName, allItems.Count, visibleNew.Count));
             }
         }
@@ -3319,29 +3403,40 @@ namespace JableTop20Tracker
             if (it == null)
             {
                 btnDetailPlay.Enabled = false;
-                lblDetailHeader.Text = "影片中文介绍（点击上方列表任意影片查看详情）";
-                txtDetailIntro.Text = "选中任意影片后，这里会显示封面图片、翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。";
+                if (btnDetailCopyCode != null) btnDetailCopyCode.Enabled = false;
+                lblDetailHeader.Text = "影片中文介绍（点击左侧列表任意影片查看详情）";
+                if (lblDetailMeta != null) lblDetailMeta.Text = "选中影片后显示番号、女优、发售日期与 Jable 收录状态";
+                txtDetailIntro.Text = "选中左侧任意影片后，这里会展示高清封面图片、完整中文标题、翻译好的中文简介与一键播放按钮。";
                 return;
             }
 
             btnDetailPlay.Enabled = true;
+            if (btnDetailCopyCode != null) btnDetailCopyCode.Enabled = true;
             string matchLabel = it.JableMatched
                 ? (it.HasChineseSub ? "Jable已收录·中文字幕" : "Jable已收录")
                 : (it.JableMatchState == "error" ? "索引核验失败" : "Jable未收录");
 
+            if (lblDetailMeta != null)
+            {
+                lblDetailMeta.Text = string.Format("[{0}] #{1} {2}  ·  {3}  ·  {4}",
+                    it.Code, it.ActressRank, it.ActressName, it.ReleaseDate, matchLabel);
+            }
+
             if (showOriginalJp)
             {
-                lblDetailHeader.Text = string.Format("[{0}] {1}  |  {2}  |  {3}", it.Code, it.Title ?? "", matchLabel, it.JableUrl);
+                lblDetailHeader.Text = !string.IsNullOrWhiteSpace(it.Title) ? it.Title : (it.DisplayTitle ?? "");
                 var sb = new StringBuilder();
                 if (!string.IsNullOrWhiteSpace(it.Title)) sb.AppendLine("原题：" + it.Title);
                 if (!string.IsNullOrWhiteSpace(it.IntroJp)) sb.AppendLine("原文简介：\r\n" + it.IntroJp.Replace("\n", "\r\n"));
                 else if (!string.IsNullOrWhiteSpace(it.JableSnippet)) sb.AppendLine("索引摘要：\r\n" + it.JableSnippet.Replace("\n", "\r\n"));
                 else sb.AppendLine("暂无日文详细简介。");
+                sb.AppendLine();
+                sb.AppendLine("Jable 链接：" + it.JableUrl);
                 txtDetailIntro.Text = sb.ToString().Trim();
             }
             else
             {
-                lblDetailHeader.Text = string.Format("[{0}] {1}  |  {2}  |  {3}", it.Code, it.DisplayTitle, matchLabel, it.JableUrl);
+                lblDetailHeader.Text = !string.IsNullOrWhiteSpace(it.DisplayTitle) ? it.DisplayTitle : (it.Title ?? "");
                 if (!string.IsNullOrWhiteSpace(it.IntroZh))
                 {
                     txtDetailIntro.Text = it.IntroZh.Replace("\r\n", "\n").Replace("\n", "\r\n");
@@ -3537,14 +3632,7 @@ namespace JableTop20Tracker
         void UpdateRowDisplay(VideoItem it)
         {
             if (it == null) return;
-            foreach (DataGridViewRow row in grid.Rows)
-            {
-                if (row.Tag == it)
-                {
-                    row.Cells["Title"].Value = it.DisplayTitle;
-                    break;
-                }
-            }
+            if (SelectedItem() == it) UpdateDetailPanel();
         }
 
         void StartBackgroundSynopsisWarmup(List<VideoItem> targets)
@@ -3725,14 +3813,14 @@ namespace JableTop20Tracker
             config.onlyJableMatched = chkOnlyJable.Checked;
 
             bool isRookieMode = activeModule == 1;
-            string modLabel = isRookieMode ? "实力新人（近1个月）" : "Top20 女优";
+            string modLabel = isRookieMode ? "实力新人" : "Top20 女优";
 
             var swTotal = Stopwatch.StartNew();
             progressBar.Minimum = 0;
             progressBar.Maximum = 100;
             progressBar.Value = 0;
             UpdateStatus(isRookieMode
-                ? "第 1/3 步：正在检索近 1 个月潜力新人女优（FANZA 出道榜 + DMM 新人）..."
+                ? "第 1/3 步：正在检索近半年潜力新人与重点新秀（FANZA 出道榜 + DMM 新人）..."
                 : string.Format("第 1/3 步：正在高速并发检索 {0} 位女优近期作品（DMM + AV-Wiki）...", watchlist.top20.Count));
 
             var errs = new List<string>();
@@ -3749,7 +3837,7 @@ namespace JableTop20Tracker
                             {
                                 int pct = total > 0 ? (int)(done * 45.0 / total) : 45;
                                 progressBar.Value = Math.Min(45, pct);
-                                lblStatus.Text = string.Format("第 1/3 步：拉取近1月实力新人 {0}/{1}（{2}）", done, total, name);
+                                lblStatus.Text = string.Format("第 1/3 步：拉取实力新人 {0}/{1}（{2}）", done, total, name);
                             }));
                         },
                         msg => { lock (errs) errs.Add(msg); }
@@ -4001,7 +4089,7 @@ namespace JableTop20Tracker
                 else
                     tag = (it.IsNew ? "未看 " : "已看 ") + (it.JableMatchState == "error" ? "待核" : "未收录");
 
-                int idx = grid.Rows.Add(tag, "#" + it.ActressRank + " " + it.ActressName, it.Code, it.ReleaseDate, it.DisplayTitle, "▶ 播放");
+                int idx = grid.Rows.Add(tag, "#" + it.ActressRank + " " + it.ActressName, it.Code, it.ReleaseDate);
                 var row = grid.Rows[idx];
                 row.Height = UiScale.S(48);
                 row.Tag = it;

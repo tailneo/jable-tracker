@@ -52,7 +52,7 @@ public class MainActivity extends AppCompatActivity {
     private List<Models.VideoItem> top20Items = new ArrayList<>();
     private List<Models.VideoItem> rookieItems = new ArrayList<>();
     private List<Models.VideoItem> allItems = new ArrayList<>();
-    private int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人（近1个月）
+    private int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人
     private boolean rookieLoaded = false;
     private VideoAdapter adapter;
 
@@ -126,7 +126,7 @@ public class MainActivity extends AppCompatActivity {
 
         tabModules = findViewById(R.id.tabModules);
         tabModules.addTab(tabModules.newTab().setText("Top20 女优"));
-        tabModules.addTab(tabModules.newTab().setText("实力新人(近1月)"));
+        tabModules.addTab(tabModules.newTab().setText("实力新人"));
         tabModules.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
             public void onTabSelected(TabLayout.Tab tab) {
@@ -144,7 +144,7 @@ public class MainActivity extends AppCompatActivity {
                 if (activeModule == 1 && !rookieLoaded) {
                     startScan();
                 } else {
-                    String modLabel = activeModule == 1 ? "实力新人（近1个月）" : "Top20 女优";
+                    String modLabel = activeModule == 1 ? "实力新人" : "Top20 女优";
                     tvStatus.setText("已切换至「" + modLabel + "」：当前已加载 " + allItems.size() + " 部作品");
                 }
             }
@@ -258,13 +258,13 @@ public class MainActivity extends AppCompatActivity {
         config.includeUpcoming = chipUpcoming.isChecked();
         config.onlyJableIndexed = chipOnlyJable.isChecked();
 
-        int total = isRookieMode ? 4 : Math.max(1, watchlist.actresses.size());
+        int total = isRookieMode ? 10 : Math.max(1, watchlist.actresses.size());
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setMax(total);
         progressBar.setProgress(0);
         swipeRefresh.setRefreshing(true);
         tvStatus.setText(isRookieMode
-                ? "正在检索近 1 个月潜力新人女优（FANZA 出道榜 + DMM 新人）..."
+                ? "正在检索近半年潜力新人与重点新秀（FANZA 出道榜 + DMM 新人）..."
                 : "正在并发检索 " + watchlist.actresses.size() + " 位女优新片（DMM + AV-Wiki）...");
 
         bgExec.execute(() -> {

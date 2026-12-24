@@ -3282,13 +3282,13 @@ namespace JableTop20Tracker
             {
                 Dock = DockStyle.Fill,
                 BackColor = AppTheme.WindowBg,
-                Padding = UiScale.P(12, 8, 12, 8)
+                Padding = UiScale.P(10, 6, 10, 6)
             };
 
             coverFrame = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(400),
+                Height = UiScale.S(480),
                 Margin = Padding.Empty,
                 Padding = new Padding(1),
                 BackColor = AppTheme.Border
@@ -3296,13 +3296,13 @@ namespace JableTop20Tracker
             detailPanel.Resize += (s, e) =>
             {
                 int availH = detailPanel.ClientSize.Height;
-                if (availH > UiScale.S(360))
+                if (availH > UiScale.S(320))
                 {
-                    int targetH = (int)(availH * 0.62);
-                    int minH = UiScale.S(260);
-                    int maxH = Math.Min(UiScale.S(580), availH - UiScale.S(200));
-                    if (maxH >= minH)
-                        coverFrame.Height = Math.Max(minH, Math.Min(maxH, targetH));
+                    // Reserve compact space for title/meta (50) + intro (~86) + buttons (38) + padding (14) = ~188px, giving ALL remaining height to cover image
+                    int reserved = UiScale.S(188);
+                    int minH = UiScale.S(220);
+                    int targetH = Math.Max(minH, availH - reserved);
+                    coverFrame.Height = targetH;
                 }
             };
             picDetailCover = new PictureBox
@@ -3328,17 +3328,17 @@ namespace JableTop20Tracker
             detailInfoHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(62),
-                Padding = UiScale.P(0, 6, 0, 4),
+                Height = UiScale.S(50),
+                Padding = UiScale.P(0, 5, 0, 2),
                 BackColor = Color.Transparent
             };
 
             lblDetailHeader = new Label
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(36),
-                TextAlign = ContentAlignment.TopLeft,
-                Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold),
+                Height = UiScale.S(25),
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Microsoft YaHei UI", 11.2f, FontStyle.Bold),
                 ForeColor = AppTheme.TextPrimary,
                 AutoEllipsis = true,
                 Text = "点击左侧列表任意影片查看详情"
@@ -3347,9 +3347,9 @@ namespace JableTop20Tracker
             lblDetailMeta = new Label
             {
                 Dock = DockStyle.Bottom,
-                Height = UiScale.S(20),
+                Height = UiScale.S(18),
                 TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Microsoft YaHei UI", 8.8f),
+                Font = new Font("Microsoft YaHei UI", 8.6f),
                 ForeColor = AppTheme.TextMuted,
                 AutoEllipsis = true,
                 Text = ""
@@ -3360,23 +3360,23 @@ namespace JableTop20Tracker
             detailActionBar = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = UiScale.S(44),
-                Padding = UiScale.P(0, 6, 0, 0),
+                Height = UiScale.S(38),
+                Padding = UiScale.P(0, 5, 0, 0),
                 BackColor = Color.Transparent,
                 WrapContents = false
             };
 
             btnDetailPlay = MakeButton("▶ 浏览器打开 Jable 播放", AppTheme.AccentPrimary, Color.White);
-            btnDetailPlay.MinimumSize = UiScale.Sz(0, 34);
-            btnDetailPlay.Padding = UiScale.P(16, 4, 16, 4);
+            btnDetailPlay.MinimumSize = UiScale.Sz(0, 30);
+            btnDetailPlay.Padding = UiScale.P(14, 3, 14, 3);
             btnDetailPlay.Margin = UiScale.P(0, 0, 8, 0);
             btnDetailPlay.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
             btnDetailPlay.Enabled = false;
             btnDetailPlay.Click += (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); };
 
             btnToggleLang = MakeButton("查看日文原文", AppTheme.BtnCardBg, AppTheme.TextBody);
-            btnToggleLang.MinimumSize = UiScale.Sz(0, 34);
-            btnToggleLang.Padding = UiScale.P(12, 4, 12, 4);
+            btnToggleLang.MinimumSize = UiScale.Sz(0, 30);
+            btnToggleLang.Padding = UiScale.P(10, 3, 10, 3);
             btnToggleLang.Margin = UiScale.P(0, 0, 8, 0);
             btnToggleLang.FlatAppearance.BorderSize = 1;
             btnToggleLang.Click += (s, e) =>
@@ -3387,8 +3387,8 @@ namespace JableTop20Tracker
             };
 
             btnDetailCopyCode = MakeButton("复制番号", AppTheme.BtnCardBg, AppTheme.TextBody);
-            btnDetailCopyCode.MinimumSize = UiScale.Sz(0, 34);
-            btnDetailCopyCode.Padding = UiScale.P(12, 4, 12, 4);
+            btnDetailCopyCode.MinimumSize = UiScale.Sz(0, 30);
+            btnDetailCopyCode.Padding = UiScale.P(10, 3, 10, 3);
             btnDetailCopyCode.Margin = Padding.Empty;
             btnDetailCopyCode.FlatAppearance.BorderSize = 1;
             btnDetailCopyCode.Enabled = false;
@@ -3415,7 +3415,7 @@ namespace JableTop20Tracker
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = AppTheme.InputBg,
                 ForeColor = AppTheme.TextBody,
-                Font = new Font("Microsoft YaHei UI", 9.5f),
+                Font = new Font("Microsoft YaHei UI", 11.2f),
                 Text = "选中左侧任意影片后，这里会展示高清封面、中文简介与一键播放按钮。"
             };
 

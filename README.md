@@ -1,4 +1,4 @@
-# J助手（Android + Windows 便携版）
+# J助手（Android + Windows）
 
 一款轻量级跨平台新片追踪助手（支持 **Android 7.0 – 15** 原生 App 与 **Windows 10/11** 免安装单文件 `.exe`），内置 **顶级施法材料** 与 **强力新晋法师** 双模块，支持自定义名单中/日文全名联想补全、Jable 收录核验与中文化、高清封面预览、外部浏览器跳转、每日定时提醒、微信推送以及基于 **GitHub Releases** 的应用内自动更新。
 
@@ -9,7 +9,7 @@
 | 平台 | 适用系统 | 安装包下载（v1.5.1） |
 | :--- | :--- | :--- |
 | **Android 手机端（APK）** | Android 7.0 – 15 | [J助手-v1.5.1.apk](https://github.com/tailneo/jable-tracker/releases/download/v1.5.1/JableTracker-v1.5.1.apk) |
-| **Windows 电脑端（EXE）** | Windows 10 / 11（免安装便携版） | [J助手-v1.5.1.exe](https://github.com/tailneo/jable-tracker/releases/download/v1.5.1/JableTracker-v1.5.1.exe) |
+| **Windows 电脑端（EXE）** | Windows 10 / 11 | [J助手-v1.5.1.exe](https://github.com/tailneo/jable-tracker/releases/download/v1.5.1/JableTracker-v1.5.1.exe) |
 
 > 提示：所有安装包均保留完整版本号后缀；每次通过 GitHub Actions 发布新版本后，会自动将上方 `README.md` 中的带版本号直链同步更新为最新版本。
 

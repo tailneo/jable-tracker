@@ -2,6 +2,17 @@
 
 一款轻量级跨平台新片追踪助手（支持 **Android 7.0 – 15** 原生 App 与 **Windows 10/11** 免安装单文件 `.exe`），用于追踪关注女优的最新发售与预约作品，支持自定义名单中/日文全名联想补全、外部浏览器选择跳转、每日定时提醒、微信推送以及基于 **GitHub Releases** 的应用内自动更新。
 
+## 客户端下载
+
+以下固定直链始终指向**最新正式版**（也可前往 [GitHub Releases](https://github.com/tailneo/jable-tracker/releases/latest) 查看更新日志与历史版本）：
+
+| 平台 | 适用系统 | 最新版固定直链 |
+| :--- | :--- | :--- |
+| **Android 手机端（APK）** | Android 7.0 – 15 | [下载最新版 Android APK (`JableTracker-latest.apk`)](https://github.com/tailneo/jable-tracker/releases/latest/download/JableTracker-latest.apk) |
+| **Windows 电脑端（EXE）** | Windows 10 / 11（免安装便携版） | [下载最新版 Windows EXE (`JableTracker-Windows-latest.exe`)](https://github.com/tailneo/jable-tracker/releases/latest/download/JableTracker-Windows-latest.exe) |
+
+> 提示：每次通过 GitHub Actions 发版时都会自动同步更新上述固定直链对应的最新安装包（同时保留带版本号的归档安装包），点击即可直接下载最新版。
+
 ## 目录结构
 
 - `app/` — 原生 Android（Java 17 + Material 3）项目源码
@@ -10,7 +21,7 @@
 
 ## 手机端自动更新
 
-1. 安装本仓库 **Releases** 页面中最新发布的 `JableTracker-vX.Y.Z.apk`。
+1. 安装本仓库 [**Releases**](https://github.com/tailneo/jable-tracker/releases/latest) 页面中最新发布的 `JableTracker-vX.Y.Z.apk`。
 2. App 已内置默认更新源 `tailneo/jable-tracker`，打开即支持自动检查更新；也可在右上角 `⋮` → **检查应用更新 (GitHub)** 手动检查或修改更新源。
 3. 以后每次本仓库发布新 Release，手机端都会自动提示升级，点击「立即下载更新」即可无损覆盖安装（保留已自定义的女优名单、浏览器偏好与已看记录）。
 
@@ -38,7 +49,7 @@ git push origin v1.4.0
 GitHub Actions 云端会自动完成：
 1. 自动按标签号递增 `versionName` 与 `versionCode`，使用正式密钥编译并校验 **Android Release APK**；
 2. 在 Windows 云端编译 **Windows 便携版 `.exe`**；
-3. 自动创建 GitHub Release 并上传 `JableTracker-v1.4.0.apk` 与 `JableTracker-Windows-v1.4.0.exe`；
+3. 自动创建 GitHub Release 并上传 `JableTracker-v1.4.0.apk` 与 `JableTracker-Windows-v1.4.0.exe`（同时自动同步固定最新版直链 `JableTracker-latest.apk` 与 `JableTracker-Windows-latest.exe`）；
 4. 几分钟后手机打开 App 即可直接收到新版本更新弹窗！
 
 *(也可以直接在 GitHub 网页的 **Actions → Build & Publish Release → Run workflow** 手动触发云端编译发版。)*

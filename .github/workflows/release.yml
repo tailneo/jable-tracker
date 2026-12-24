@@ -145,6 +145,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.build-android.outputs.tag }}
         run: |
+          cp "release-assets/JableTracker-${TAG}.apk" "release-assets/JableTracker-latest.apk"
+          cp "release-assets/JableTracker-Windows-${TAG}.exe" "release-assets/JableTracker-Windows-latest.exe"
           ls -lh release-assets/
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber

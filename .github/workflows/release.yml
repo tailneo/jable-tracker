@@ -110,7 +110,7 @@ jobs:
         shell: pwsh
         run: |
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $outExe = "JableTracker-Windows-${{ steps.meta.outputs.tag }}.exe"
+          $outExe = "JableTracker-${{ steps.meta.outputs.tag }}.exe"
           & $csc /nologo /target:winexe /optimize+ /utf8output `
             "/win32icon:windows\src\app.ico" `
             "/out:$outExe" `
@@ -123,7 +123,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-exe
-          path: JableTracker-Windows-${{ steps.meta.outputs.tag }}.exe
+          path: JableTracker-${{ steps.meta.outputs.tag }}.exe
           if-no-files-found: error
 
   publish-release:
@@ -184,8 +184,8 @@ jobs:
               text,
           )
           text = re.sub(
-              r"\[下载 JableTracker-Windows-v[0-9A-Za-z._-]+\.exe\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-Windows-v[0-9A-Za-z._-]+\.exe\)",
-              f"[下载 JableTracker-Windows-{tag}.exe](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-Windows-{tag}.exe)",
+              r"\[下载 JableTracker-(?:Windows-)?v[0-9A-Za-z._-]+\.exe\]\(https://github\.com/tailneo/jable-tracker/releases/download/v[0-9A-Za-z._-]+/JableTracker-(?:Windows-)?v[0-9A-Za-z._-]+\.exe\)",
+              f"[下载 JableTracker-{tag}.exe](https://github.com/tailneo/jable-tracker/releases/download/{tag}/JableTracker-{tag}.exe)",
               text,
           )
 

@@ -25,7 +25,7 @@
   - 在 `README.md` 新增完整版本更新信息。
 - **v1.4.1**
   - **Windows 端影片介绍新增封面预览**：底部「影片中文介绍」面板左侧新增异步封面展示（优先高清封面 + 本地内存缓存），支持点击封面弹出高清大图窗口。
-  - **云端发版自动同步下载链接**：GitHub Actions 每次发版保持安装包带版本号后缀（`JableTracker-vX.Y.Z.apk` / `JableTracker-Windows-vX.Y.Z.exe`），并自动同步更新 `README.md` 中的版本号直链。
+  - **云端发版自动同步下载链接**：GitHub Actions 每次发版保持安装包带版本号后缀（`JableTracker-vX.Y.Z.apk` / `JableTracker-vX.Y.Z.exe`），并自动同步更新 `README.md` 中的版本号直链。
 - **v1.4.0**
   - 双端新增 Jable 公开索引核验与未收录自动过滤、一键直达默认浏览器播放、标题与简介自动中文化。
 - **v1.3.1**
@@ -69,7 +69,7 @@ git push origin v1.4.0
 GitHub Actions 云端会自动完成：
 1. 自动按标签号递增 `versionName` 与 `versionCode`，使用正式密钥编译并校验 **Android Release APK**；
 2. 在 Windows 云端编译 **Windows 便携版 `.exe`**；
-3. 自动创建 GitHub Release 并上传带版本号的 `JableTracker-vX.Y.Z.apk` 与 `JableTracker-Windows-vX.Y.Z.exe`，同时自动同步更新 `README.md` 中的下载链接版本号；
+3. 自动创建 GitHub Release 并上传带版本号的 `JableTracker-vX.Y.Z.apk` 与 `JableTracker-vX.Y.Z.exe`，同时自动同步更新 `README.md` 中的下载链接版本号；
 4. 几分钟后手机打开 App 即可直接收到新版本更新弹窗！
 
 *(也可以直接在 GitHub 网页的 **Actions → Build & Publish Release → Run workflow** 手动触发云端编译发版。)*

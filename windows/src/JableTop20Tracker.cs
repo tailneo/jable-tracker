@@ -3298,8 +3298,8 @@ namespace JableTop20Tracker
                 int availH = detailPanel.ClientSize.Height;
                 if (availH > UiScale.S(320))
                 {
-                    // Reserve compact space for title/meta (50) + intro (~86) + buttons (38) + padding (14) = ~188px, giving ALL remaining height to cover image
-                    int reserved = UiScale.S(188);
+                    // Reserve compact space for title/meta (52) + intro (~94) + buttons (38) + padding (14) = ~198px, giving ALL remaining height to cover image
+                    int reserved = UiScale.S(198);
                     int minH = UiScale.S(220);
                     int targetH = Math.Max(minH, availH - reserved);
                     coverFrame.Height = targetH;
@@ -3328,17 +3328,17 @@ namespace JableTop20Tracker
             detailInfoHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(50),
-                Padding = UiScale.P(0, 5, 0, 2),
+                Height = UiScale.S(52),
+                Padding = UiScale.P(0, 4, 0, 2),
                 BackColor = Color.Transparent
             };
 
             lblDetailHeader = new Label
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(25),
+                Height = UiScale.S(28),
                 TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Microsoft YaHei UI", 11.2f, FontStyle.Bold),
+                Font = new Font("Microsoft YaHei UI", 12.5f, FontStyle.Bold),
                 ForeColor = AppTheme.TextPrimary,
                 AutoEllipsis = true,
                 Text = "点击左侧列表任意影片查看详情"
@@ -3415,7 +3415,7 @@ namespace JableTop20Tracker
                 BorderStyle = BorderStyle.FixedSingle,
                 BackColor = AppTheme.InputBg,
                 ForeColor = AppTheme.TextBody,
-                Font = new Font("Microsoft YaHei UI", 11.2f),
+                Font = new Font("Microsoft YaHei UI", 13f),
                 Text = "选中左侧任意影片后，这里会展示高清封面、中文简介与一键播放按钮。"
             };
 

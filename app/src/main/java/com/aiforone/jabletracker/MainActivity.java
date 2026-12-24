@@ -36,6 +36,7 @@ import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.chip.Chip;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.materialswitch.MaterialSwitch;
+import com.google.android.material.tabs.TabLayout;
 import com.google.android.material.textfield.TextInputEditText;
 
 import java.util.ArrayList;
@@ -48,9 +49,14 @@ public class MainActivity extends AppCompatActivity {
 
     private WatchlistStore.WatchlistState watchlist;
     private Models.PushConfig config;
+    private List<Models.VideoItem> top20Items = new ArrayList<>();
+    private List<Models.VideoItem> rookieItems = new ArrayList<>();
     private List<Models.VideoItem> allItems = new ArrayList<>();
+    private int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人（近1个月）
+    private boolean rookieLoaded = false;
     private VideoAdapter adapter;
 
+    private TabLayout tabModules;
     private TextInputEditText etFilter;
     private Chip chipOnlyJable, chipOnlyNew, chipUpcoming, chipRefresh, chipPush;
     private ProgressBar progressBar;
@@ -64,8 +70,12 @@ public class MainActivity extends AppCompatActivity {
             registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
                 if (result.getResultCode() == RESULT_OK) {
                     watchlist = WatchlistStore.load(this);
-                    tvStatus.setText("名单已更新：当前追踪 " + watchlist.actresses.size() + " 位女优，正在重新扫描...");
-                    startScan();
+                    if (activeModule == 0) {
+                        tvStatus.setText("名单已更新：当前追踪 " + watchlist.actresses.size() + " 位女优，正在重新扫描...");
+                        startScan();
+                    } else {
+                        tvStatus.setText("Top20 名单已更新（" + watchlist.actresses.size() + " 位女优），切回 Top20 女优后可刷新");
+                    }
                 }
             });
 
@@ -112,6 +122,35 @@ public class MainActivity extends AppCompatActivity {
                 return true;
             }
             return false;
+        });
+
+        tabModules = findViewById(R.id.tabModules);
+        tabModules.addTab(tabModules.newTab().setText("Top20 女优"));
+        tabModules.addTab(tabModules.newTab().setText("实力新人(近1月)"));
+        tabModules.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
+            @Override
+            public void onTabSelected(TabLayout.Tab tab) {
+                int target = tab.getPosition();
+                if (target == activeModule) return;
+                if (isRunning) {
+                    Toast.makeText(MainActivity.this, "正在扫描中，请稍候完成后再切换模块", Toast.LENGTH_SHORT).show();
+                    TabLayout.Tab prev = tabModules.getTabAt(activeModule);
+                    if (prev != null) prev.select();
+                    return;
+                }
+                activeModule = target;
+                allItems = (activeModule == 1) ? rookieItems : top20Items;
+                refreshFilteredList();
+                if (activeModule == 1 && !rookieLoaded) {
+                    startScan();
+                } else {
+                    String modLabel = activeModule == 1 ? "实力新人（近1个月）" : "Top20 女优";
+                    tvStatus.setText("已切换至「" + modLabel + "」：当前已加载 " + allItems.size() + " 部作品");
+                }
+            }
+
+            @Override public void onTabUnselected(TabLayout.Tab tab) {}
+            @Override public void onTabReselected(TabLayout.Tab tab) {}
         });
 
         etFilter = findViewById(R.id.etFilter);
@@ -212,42 +251,49 @@ public class MainActivity extends AppCompatActivity {
     private void startScan() {
         if (isRunning) return;
         isRunning = true;
+        final boolean isRookieMode = (activeModule == 1);
+        final String modLabel = isRookieMode ? "实力新人" : "Top20";
         watchlist = WatchlistStore.load(this);
         config = WatchlistStore.loadConfig(this);
         config.includeUpcoming = chipUpcoming.isChecked();
         config.onlyJableIndexed = chipOnlyJable.isChecked();
 
-        int total = Math.max(1, watchlist.actresses.size());
+        int total = isRookieMode ? 4 : Math.max(1, watchlist.actresses.size());
         progressBar.setVisibility(View.VISIBLE);
         progressBar.setMax(total);
         progressBar.setProgress(0);
         swipeRefresh.setRefreshing(true);
-        tvStatus.setText("正在并发检索 " + watchlist.actresses.size() + " 位女优新片（DMM + AV-Wiki）...");
+        tvStatus.setText(isRookieMode
+                ? "正在检索近 1 个月潜力新人女优（FANZA 出道榜 + DMM 新人）..."
+                : "正在并发检索 " + watchlist.actresses.size() + " 位女优新片（DMM + AV-Wiki）...");
 
         bgExec.execute(() -> {
             List<String> errs = new ArrayList<>();
-            List<Models.VideoItem> fetched = VideoFetcher.fetchAndEnrich(
-                    getApplicationContext(),
-                    watchlist,
-                    config,
-                    (stage, done, tot, detail) -> runOnUiThread(() -> {
-                        progressBar.setMax(Math.max(1, tot));
-                        progressBar.setProgress(done);
-                        if ("fetch".equals(stage)) {
-                            tvStatus.setText("1/3 检索新片 " + done + "/" + tot + "：" + detail);
-                        } else if ("verify".equals(stage)) {
-                            tvStatus.setText("2/3 核验 Jable 收录 " + done + "/" + tot + "：" + detail);
-                        } else if ("localize".equals(stage)) {
-                            tvStatus.setText("3/3 自动中文化 " + done + "/" + tot + "：" + detail);
-                        }
-                    }),
-                    errs
-            );
+            VideoFetcher.StageProgressCallback cb = (stage, done, tot, detail) -> runOnUiThread(() -> {
+                progressBar.setMax(Math.max(1, tot));
+                progressBar.setProgress(done);
+                if ("fetch".equals(stage)) {
+                    tvStatus.setText("[" + modLabel + "] 1/3 检索新片 " + done + "/" + tot + "：" + detail);
+                } else if ("verify".equals(stage)) {
+                    tvStatus.setText("[" + modLabel + "] 2/3 核验 Jable 收录 " + done + "/" + tot + "：" + detail);
+                } else if ("localize".equals(stage)) {
+                    tvStatus.setText("[" + modLabel + "] 3/3 自动中文化 " + done + "/" + tot + "：" + detail);
+                }
+            });
+            List<Models.VideoItem> fetched = isRookieMode
+                    ? VideoFetcher.fetchRookiesAndEnrich(getApplicationContext(), watchlist, config, cb, errs)
+                    : VideoFetcher.fetchAndEnrich(getApplicationContext(), watchlist, config, cb, errs);
 
             runOnUiThread(() -> {
                 isRunning = false;
                 progressBar.setVisibility(View.GONE);
                 swipeRefresh.setRefreshing(false);
+                if (isRookieMode) {
+                    rookieItems = fetched;
+                    rookieLoaded = true;
+                } else {
+                    top20Items = fetched;
+                }
                 allItems = fetched;
                 refreshFilteredList();
 
@@ -262,7 +308,7 @@ public class MainActivity extends AppCompatActivity {
                     }
                 }
                 int unverifiedCount = allItems.size() - jableCount;
-                String msg = "扫描完成：Jable 已收录 " + jableCount + " 部（未看新片 " + jableNewCount + " 部）";
+                String msg = "[" + modLabel + "] 扫描完成：Jable 已收录 " + jableCount + " 部（未看新片 " + jableNewCount + " 部）";
                 if (unverifiedCount > 0) {
                     msg += chipOnlyJable.isChecked()
                             ? "，已过滤未收录 " + unverifiedCount + " 部"

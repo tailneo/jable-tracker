@@ -5,9 +5,13 @@ import android.text.Html;
 
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.Date;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -60,6 +64,9 @@ public class VideoFetcher {
     private static final Pattern RX_HTML_TAG = Pattern.compile("<[^>]+>");
     private static final Pattern RX_CID_NORM = Pattern.compile("^(?:[a-z]_\\d+|tk|k\\d+|\\d+)?([a-z]{2,6})0*(\\d{3,4})(?:[a-z]{1,2})?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_VALID_CODE = Pattern.compile("^[A-Z]{2,6}-\\d{3,4}$");
+    private static final Pattern RX_COMPILATION = Pattern.compile("(ベスト|\\bBEST\\b|総集編|オムニバス|詰め合わせ|コンプリート|\\d{1,2}時間|\\d+名|複数)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_ROOKIE_CUE = Pattern.compile("(新人|デビュー|DEBUT|初撮り|初登場|専属)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_SUBLINK_ANCHOR = Pattern.compile("<a\\b[^>]*>([^<]+)</a>", Pattern.CASE_INSENSITIVE);
 
     private static String httpGet(String url, String cookie) throws Exception {
         Request.Builder rb = new Request.Builder()
@@ -310,7 +317,34 @@ public class VideoFetcher {
                 },
                 errorsOut
         );
-        if (items.isEmpty()) return items;
+        return enrichAndSort(ctx, items, cfg, stageCb);
+    }
+
+    public static List<Models.VideoItem> fetchRookiesAndEnrich(
+            Context ctx,
+            WatchlistStore.WatchlistState wl,
+            Models.PushConfig cfg,
+            StageProgressCallback stageCb,
+            List<String> errorsOut
+    ) {
+        List<Models.VideoItem> items = fetchRookies(
+                wl != null ? wl.seenCodes : Collections.emptySet(),
+                cfg,
+                (done, total, name) -> {
+                    if (stageCb != null) stageCb.onStageProgress("fetch", done, total, name);
+                },
+                errorsOut
+        );
+        return enrichAndSort(ctx, items, cfg, stageCb);
+    }
+
+    private static List<Models.VideoItem> enrichAndSort(
+            Context ctx,
+            List<Models.VideoItem> items,
+            Models.PushConfig cfg,
+            StageProgressCallback stageCb
+    ) {
+        if (items == null || items.isEmpty()) return items != null ? items : new ArrayList<>();
 
         // Stage 2: Verify Jable public search index (site:jable.tv/videos/) & resolve exact URL (-c, etc.)
         JableIndexVerifier.verifyBatch(
@@ -351,6 +385,283 @@ public class VideoFetcher {
             return db.compareTo(da);
         });
         return items;
+    }
+
+    private static boolean isWithinOneMonthRookieWindow(String relDate, boolean includeUpcoming, boolean isNewBadge, boolean isReserve) {
+        if (isReserve && !includeUpcoming) return false;
+        if (relDate != null && !relDate.trim().isEmpty()) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd", Locale.US);
+                sdf.setLenient(false);
+                Date parsed = sdf.parse(relDate.trim());
+                if (parsed != null) {
+                    Calendar minCal = Calendar.getInstance();
+                    minCal.set(Calendar.HOUR_OF_DAY, 0);
+                    minCal.set(Calendar.MINUTE, 0);
+                    minCal.set(Calendar.SECOND, 0);
+                    minCal.set(Calendar.MILLISECOND, 0);
+                    minCal.add(Calendar.DAY_OF_MONTH, -31);
+
+                    Calendar maxCal = Calendar.getInstance();
+                    maxCal.set(Calendar.HOUR_OF_DAY, 23);
+                    maxCal.set(Calendar.MINUTE, 59);
+                    maxCal.set(Calendar.SECOND, 59);
+                    maxCal.add(Calendar.DAY_OF_MONTH, includeUpcoming ? 31 : 1);
+
+                    return !parsed.before(minCal.getTime()) && !parsed.after(maxCal.getTime());
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return isNewBadge || (isReserve && includeUpcoming);
+    }
+
+    private static boolean isValidActressName(String name) {
+        if (name == null) return false;
+        String s = name.trim();
+        if (s.length() < 2 || s.length() > 20) return false;
+        if (s.contains("----") || "-".equals(s) || "—".equals(s) || s.contains("オムニバス")) return false;
+        return true;
+    }
+
+    private static String extractRookieActressName(String sublinkHtml, String sublinkText) {
+        if (sublinkHtml != null && !sublinkHtml.isEmpty()) {
+            Matcher am = RX_SUBLINK_ANCHOR.matcher(sublinkHtml);
+            if (am.find()) {
+                String cand = cleanText(am.group(1));
+                if (isValidActressName(cand)) return cand;
+            }
+        }
+        if (isValidActressName(sublinkText)) return sublinkText.trim();
+        return "潜力新人";
+    }
+
+    public static List<Models.VideoItem> fetchRookies(
+            Set<String> seenSet,
+            Models.PushConfig cfg,
+            ProgressCallback progressCb,
+            List<String> errorsOut
+    ) {
+        Map<String, Models.VideoItem> byCode = new LinkedHashMap<>();
+        Map<String, Integer> actressCounts = new HashMap<>();
+        final int maxRookies = 30;
+        int rankCounter = 0;
+        boolean includeUpcoming = (cfg == null || cfg.includeUpcoming);
+
+        String encodedRookie;
+        try {
+            encodedRookie = URLEncoder.encode("新人", StandardCharsets.UTF_8.name());
+        } catch (Exception e) {
+            encodedRookie = "%E6%96%B0%E4%BA%BA";
+        }
+
+        String[][] dmmSources = new String[][]{
+                {"FANZA出道人气榜", "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=ranking/", "0"},
+                {"FANZA出道发售榜", "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=date/", "0"},
+                {"DMM新人检索", "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encodedRookie + "/sort=date/", "1"}
+        };
+
+        int totalSteps = dmmSources.length + 1;
+        int doneSteps = 0;
+
+        for (String[] src : dmmSources) {
+            String srcName = src[0];
+            String srcUrl = src[1];
+            boolean requireCue = "1".equals(src[2]);
+            try {
+                String html = httpGet(srcUrl, "age_check_done=1");
+                Matcher liM = RX_LI.matcher(html);
+                while (liM.find() && byCode.size() < maxRookies) {
+                    String li = liM.group();
+                    Matcher cidM = RX_CID.matcher(li);
+                    if (!cidM.find()) continue;
+
+                    String rawCid = cidM.group(1);
+                    String code = normalizeCid(rawCid);
+                    if (code == null) continue;
+
+                    String subHtml = "";
+                    String sublink = "";
+                    Matcher subM = RX_SUBLINK.matcher(li);
+                    if (subM.find()) {
+                        subHtml = subM.group(1);
+                        sublink = cleanText(subHtml);
+                    }
+
+                    String title = "";
+                    Matcher txtM = RX_DMM_TXT.matcher(li);
+                    if (txtM.find()) title = cleanText(txtM.group(1));
+                    if (title.isEmpty()) {
+                        Matcher altM = RX_IMG_ALT.matcher(li);
+                        if (altM.find()) title = cleanText(altM.group(1));
+                    }
+
+                    if (RX_COMPILATION.matcher(title).find()) continue;
+                    if (requireCue && !RX_ROOKIE_CUE.matcher(title).find()) continue;
+
+                    boolean isReserve = li.toLowerCase(Locale.US).contains("statusbox-st-reserve");
+                    boolean isNewBadge = li.toLowerCase(Locale.US).contains("ico-st-new");
+
+                    String relDate = "";
+                    Matcher rdM = RX_RELEASE_DATE.matcher(li);
+                    if (rdM.find()) relDate = rdM.group(1);
+
+                    if (!isWithinOneMonthRookieWindow(relDate, includeUpcoming, isNewBadge, isReserve)) {
+                        continue;
+                    }
+
+                    String actressName = extractRookieActressName(subHtml, sublink);
+                    if ("潜力新人".equals(actressName) && !RX_ROOKIE_CUE.matcher(title).find()) {
+                        continue;
+                    }
+
+                    String cover = "";
+                    Matcher imgM = RX_IMG_SRC.matcher(li);
+                    if (imgM.find()) {
+                        cover = imgM.group(1);
+                        if (cover.startsWith("//")) cover = "https:" + cover;
+                    }
+
+                    String lowCid = rawCid.toLowerCase(Locale.US);
+                    boolean isLimitedDup = lowCid.startsWith("tk") || lowCid.startsWith("k9") || lowCid.startsWith("9");
+                    if (byCode.containsKey(code)) {
+                        if (!isLimitedDup) {
+                            Models.VideoItem ex = byCode.get(code);
+                            if (!title.isEmpty()) ex.title = title;
+                            if (!relDate.isEmpty()) ex.releaseDate = relDate;
+                            if (!cover.isEmpty()) ex.coverUrl = cover;
+                            if (!"潜力新人".equals(actressName)) ex.actressName = actressName;
+                            ex.detailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/";
+                        }
+                        continue;
+                    }
+
+                    Integer prevCnt = actressCounts.get(actressName);
+                    if (!"潜力新人".equals(actressName) && prevCnt != null && prevCnt >= 2) {
+                        continue;
+                    }
+
+                    rankCounter++;
+                    if (!"潜力新人".equals(actressName)) {
+                        actressCounts.put(actressName, prevCnt == null ? 1 : prevCnt + 1);
+                    }
+
+                    Models.VideoItem item = new Models.VideoItem();
+                    item.actressRank = rankCounter;
+                    item.actressName = actressName;
+                    item.actressJpName = actressName;
+                    item.code = code;
+                    item.title = title;
+                    item.summary = "";
+                    item.statusTag = isReserve ? "新人预约" : "近1月新人";
+                    item.releaseDate = !relDate.isEmpty() ? relDate : (isNewBadge ? "最新出道" : "-");
+                    item.source = "DMM新人";
+                    item.detailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/";
+                    item.coverUrl = cover;
+                    item.isNew = seenSet == null || !seenSet.contains(code);
+                    byCode.put(code, item);
+                }
+            } catch (Exception ex) {
+                if (errorsOut != null) {
+                    synchronized (errorsOut) {
+                        errorsOut.add("实力新人/" + srcName + ": " + ex.getMessage());
+                    }
+                }
+            }
+            doneSteps++;
+            if (progressCb != null) progressCb.onProgress(doneSteps, totalSteps, srcName);
+        }
+
+        // Supplement from AV-Wiki rookie search if DMM returned fewer than 12 items
+        if (byCode.size() < 12) {
+            try {
+                String avwUrl = "https://av-wiki.net/?s=" + encodedRookie;
+                String html = httpGet(avwUrl, "");
+                Matcher artM = RX_AVW_ARTICLE.matcher(html);
+                while (artM.find() && byCode.size() < maxRookies) {
+                    String art = artM.group();
+                    Matcher codeM = RX_AVW_CODE.matcher(art);
+                    if (!codeM.find()) continue;
+                    String code = codeM.group(1).trim().toUpperCase(Locale.US);
+                    if (!RX_VALID_CODE.matcher(code).matches()) continue;
+
+                    String actText = "";
+                    Matcher actM = RX_AVW_ACTRESS.matcher(art);
+                    if (actM.find()) actText = cleanText(actM.group(1));
+
+                    String title = "";
+                    Matcher altM = RX_IMG_ALT.matcher(art);
+                    if (altM.find()) title = cleanText(altM.group(1));
+
+                    if (RX_COMPILATION.matcher(title).find()) continue;
+                    if (!RX_ROOKIE_CUE.matcher(title).find()) continue;
+
+                    if (byCode.containsKey(code)) {
+                        byCode.get(code).source = "DMM+AVWiki新人";
+                        continue;
+                    }
+
+                    String actressName = isValidActressName(actText) ? actText : "潜力新人";
+                    Integer prevCnt = actressCounts.get(actressName);
+                    if (!"潜力新人".equals(actressName) && prevCnt != null && prevCnt >= 2) {
+                        continue;
+                    }
+
+                    String cover = "";
+                    Matcher dsM = RX_AVW_DATA_SRC.matcher(art);
+                    if (dsM.find()) cover = dsM.group(1);
+
+                    String detail = avwUrl;
+                    Matcher rmM = RX_AVW_READ_MORE.matcher(art);
+                    if (rmM.find()) detail = rmM.group(1);
+
+                    String excerpt = "";
+                    Matcher exM = RX_AVW_EXCERPT.matcher(art);
+                    if (exM.find()) {
+                        excerpt = cleanText(exM.group(1));
+                        if (excerpt.equals(title)) excerpt = "";
+                    }
+
+                    rankCounter++;
+                    if (!"潜力新人".equals(actressName)) {
+                        actressCounts.put(actressName, prevCnt == null ? 1 : prevCnt + 1);
+                    }
+
+                    Models.VideoItem item = new Models.VideoItem();
+                    item.actressRank = rankCounter;
+                    item.actressName = actressName;
+                    item.actressJpName = actressName;
+                    item.code = code;
+                    item.title = title;
+                    item.summary = excerpt;
+                    item.statusTag = "近1月新人";
+                    item.releaseDate = "近期出道";
+                    item.source = "AVWiki新人";
+                    item.detailUrl = detail;
+                    item.coverUrl = cover;
+                    item.isNew = seenSet == null || !seenSet.contains(code);
+                    byCode.put(code, item);
+                }
+            } catch (Exception ex) {
+                if (errorsOut != null) {
+                    synchronized (errorsOut) {
+                        errorsOut.add("实力新人/AVWiki: " + ex.getMessage());
+                    }
+                }
+            }
+        }
+        doneSteps++;
+        if (progressCb != null) progressCb.onProgress(doneSteps, totalSteps, "实力新人汇总");
+
+        List<Models.VideoItem> result = new ArrayList<>(byCode.values());
+        Collections.sort(result, (a, b) -> {
+            if (a.isNew != b.isNew) return a.isNew ? -1 : 1;
+            if (a.actressRank != b.actressRank) return Integer.compare(a.actressRank, b.actressRank);
+            String da = a.releaseDate != null ? a.releaseDate : "";
+            String db = b.releaseDate != null ? b.releaseDate : "";
+            return db.compareTo(da);
+        });
+        return result;
     }
 
     public static List<Models.VideoItem> fetchAll(

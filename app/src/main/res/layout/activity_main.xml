@@ -17,6 +17,15 @@
         app:title="Jable 新片助手"
         app:titleTextColor="@color/text_primary" />
 
+    <com.google.android.material.tabs.TabLayout
+        android:id="@+id/tabModules"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/card_bg"
+        app:tabGravity="fill"
+        app:tabIndicatorFullWidth="true"
+        app:tabMode="fixed" />
+
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

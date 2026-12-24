@@ -1,6 +1,6 @@
 # Jable 新片助手（Android + Windows 便携版）
 
-一款轻量级跨平台新片追踪助手（支持 **Android 7.0 – 15** 原生 App 与 **Windows 10/11** 免安装单文件 `.exe`），用于追踪关注女优的最新发售与预约作品，支持自定义名单中/日文全名联想补全、外部浏览器选择跳转、每日定时提醒、微信推送以及基于 **GitHub Releases** 的应用内自动更新。
+一款轻量级跨平台新片追踪助手（支持 **Android 7.0 – 15** 原生 App 与 **Windows 10/11** 免安装单文件 `.exe`），内置 **Top20 女优** 与 **实力新人（近 1 个月潜力新人）** 双模块，支持自定义名单中/日文全名联想补全、Jable 收录核验与中文化、封面预览、外部浏览器跳转、每日定时提醒、微信推送以及基于 **GitHub Releases** 的应用内自动更新。
 
 ## 客户端下载
 
@@ -12,6 +12,21 @@
 | **Windows 电脑端（EXE）** | Windows 10 / 11（免安装便携版） | [下载最新版 Windows EXE (`JableTracker-Windows-latest.exe`)](https://github.com/tailneo/jable-tracker/releases/latest/download/JableTracker-Windows-latest.exe) |
 
 > 提示：每次通过 GitHub Actions 发版时都会自动同步更新上述固定直链对应的最新安装包（同时保留带版本号的归档安装包），点击即可直接下载最新版。
+
+## 更新日志
+
+- **v1.5.0**
+  - **新增「实力新人」模块（Android + Windows 双端同步）**：自动收录**近 1 个月内**出道的潜力新人女优（综合 FANZA 出道人气榜、出道发售榜与 DMM/AV-Wiki 新人源并自动过滤合集），与 Top20 女优保持一致的 Jable 收录核验、中文标题/简介翻译、封面预览、已看去重、筛选、微信推送与一键播放体验。
+  - 在 `README.md` 新增完整版本更新信息。
+- **v1.4.1**
+  - **Windows 端影片介绍新增封面预览**：底部「影片中文介绍」面板左侧新增异步封面展示（优先高清封面 + 本地内存缓存），支持点击封面弹出高清大图窗口。
+  - **云端发版自动同步固定直链**：GitHub Actions 每次发版自动生成并同步 `JableTracker-latest.apk` 与 `JableTracker-Windows-latest.exe`。
+- **v1.4.0**
+  - 双端新增 Jable 公开索引核验与未收录自动过滤、一键直达默认浏览器播放、标题与简介自动中文化。
+- **v1.3.1**
+  - Android 端新增好友更新口令一键复制与剪贴板自动识别导入。
+- **v1.3.0**
+  - 首发 GitHub Releases 应用内自动更新、外部浏览器选择、女优全名联想补全与默认热门 Top 20 名单，并接入 GitHub Actions 云端自动签名发版。
 
 ## 目录结构
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
@@ -778,6 +779,266 @@ namespace JableTop20Tracker
             }
 
             return merged.Values
+                .OrderByDescending(x => x.IsNew)
+                .ThenBy(x => x.ActressRank)
+                .ThenByDescending(x => x.ReleaseDate)
+                .ToList();
+        }
+
+        static readonly Regex RxCompilation = new Regex(@"(ベスト|\bBEST\b|総集編|オムニバス|詰め合わせ|コンプリート|\d{1,2}時間|\d+名|複数)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxRookieCue = new Regex(@"(新人|デビュー|DEBUT|初撮り|初登場|専属)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxSublinkAnchor = new Regex(@"<a\b[^>]*>([^<]+)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static bool IsWithinOneMonthRookieWindow(string relDate, bool includeUpcoming, bool isNewBadge, bool isReserve)
+        {
+            if (isReserve && !includeUpcoming) return false;
+            DateTime dt;
+            if (!string.IsNullOrWhiteSpace(relDate) &&
+                DateTime.TryParseExact(relDate.Trim(), "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+            {
+                DateTime today = DateTime.Today;
+                DateTime minDate = today.AddDays(-31);
+                DateTime maxDate = includeUpcoming ? today.AddDays(31) : today.AddDays(1);
+                return dt >= minDate && dt <= maxDate;
+            }
+            return isNewBadge || (isReserve && includeUpcoming);
+        }
+
+        static string ExtractRookieActressName(string sublinkHtml, string sublinkText, string title)
+        {
+            if (!string.IsNullOrEmpty(sublinkHtml))
+            {
+                var am = RxSublinkAnchor.Match(sublinkHtml);
+                if (am.Success)
+                {
+                    string candidate = CleanText(am.Groups[1].Value);
+                    if (IsValidActressName(candidate)) return candidate;
+                }
+            }
+            if (IsValidActressName(sublinkText)) return sublinkText;
+            return "潜力新人";
+        }
+
+        static bool IsValidActressName(string name)
+        {
+            if (string.IsNullOrWhiteSpace(name)) return false;
+            string s = name.Trim();
+            if (s.Length < 2 || s.Length > 20) return false;
+            if (s.IndexOf("----", StringComparison.Ordinal) >= 0) return false;
+            if (s == "-" || s == "—" || s.IndexOf("オムニバス", StringComparison.Ordinal) >= 0) return false;
+            return true;
+        }
+
+        public static List<VideoItem> FetchRookies(WatchlistData wl, PushConfig cfg, Action<int, int, string> onProgress, Action<string> log)
+        {
+            var seenSet = new HashSet<string>(wl != null && wl.seenVideoCodes != null ? wl.seenVideoCodes : new List<string>(), StringComparer.OrdinalIgnoreCase);
+            var byCode = new Dictionary<string, VideoItem>(StringComparer.OrdinalIgnoreCase);
+            var actressCounts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            int maxRookies = 30;
+            int rankCounter = 0;
+
+            var dmmSources = new[]
+            {
+                new { Name = "FANZA出道人气榜", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=ranking/", RequireCue = false },
+                new { Name = "FANZA出道发售榜", Url = "https://www.dmm.co.jp/mono/dvd/-/list/=/article=keyword/id=6002/sort=date/", RequireCue = false },
+                new { Name = "DMM新人检索", Url = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + Uri.EscapeDataString("新人") + "/sort=date/", RequireCue = true }
+            };
+
+            int totalSteps = dmmSources.Length + 1;
+            int doneSteps = 0;
+
+            foreach (var src in dmmSources)
+            {
+                try
+                {
+                    string html = HttpGet(src.Url, "age_check_done=1", 9000);
+                    if (!string.IsNullOrEmpty(html))
+                    {
+                        foreach (Match liM in RxLi.Matches(html))
+                        {
+                            if (byCode.Count >= maxRookies) break;
+                            string li = liM.Value;
+                            var cidM = RxCid.Match(li);
+                            if (!cidM.Success) continue;
+
+                            string rawCid = cidM.Groups[1].Value;
+                            string code = NormalizeCid(rawCid);
+                            if (code == null) continue;
+
+                            string subHtml = "";
+                            string sublink = "";
+                            var subM = RxSublink.Match(li);
+                            if (subM.Success)
+                            {
+                                subHtml = subM.Groups[1].Value;
+                                sublink = CleanText(subHtml);
+                            }
+
+                            string title = "";
+                            var txtM = RxDmmTxt.Match(li);
+                            if (txtM.Success) title = CleanText(txtM.Groups[1].Value);
+                            if (string.IsNullOrEmpty(title))
+                            {
+                                var altM = RxImgAlt.Match(li);
+                                if (altM.Success) title = CleanText(altM.Groups[1].Value);
+                            }
+
+                            if (RxCompilation.IsMatch(title ?? "")) continue;
+                            if (src.RequireCue && !RxRookieCue.IsMatch(title ?? "")) continue;
+
+                            bool isReserve = li.IndexOf("statusbox-st-reserve", StringComparison.OrdinalIgnoreCase) >= 0;
+                            bool isNewBadge = li.IndexOf("ico-st-new", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                            string relDate = "";
+                            var rdM = RxReleaseDate.Match(li);
+                            if (rdM.Success) relDate = rdM.Groups[1].Value;
+
+                            if (!IsWithinOneMonthRookieWindow(relDate, cfg.includeUpcoming, isNewBadge, isReserve))
+                                continue;
+
+                            string actressName = ExtractRookieActressName(subHtml, sublink, title);
+                            if (actressName == "潜力新人" && !RxRookieCue.IsMatch(title ?? ""))
+                                continue;
+
+                            string cover = "";
+                            var imgM = RxImgSrc.Match(li);
+                            if (imgM.Success)
+                            {
+                                cover = imgM.Groups[1].Value;
+                                if (cover.StartsWith("//")) cover = "https:" + cover;
+                            }
+
+                            bool isLimitedDup = rawCid.StartsWith("tk", StringComparison.OrdinalIgnoreCase)
+                                || rawCid.StartsWith("k9", StringComparison.OrdinalIgnoreCase)
+                                || rawCid.StartsWith("9", StringComparison.OrdinalIgnoreCase);
+
+                            if (byCode.ContainsKey(code))
+                            {
+                                if (!isLimitedDup)
+                                {
+                                    if (!string.IsNullOrEmpty(title)) byCode[code].Title = title;
+                                    if (!string.IsNullOrEmpty(relDate)) byCode[code].ReleaseDate = relDate;
+                                    if (!string.IsNullOrEmpty(cover)) byCode[code].CoverUrl = cover;
+                                    if (actressName != "潜力新人") byCode[code].ActressName = actressName;
+                                    byCode[code].DetailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/";
+                                }
+                                continue;
+                            }
+
+                            int prevCnt;
+                            if (actressName != "潜力新人" && actressCounts.TryGetValue(actressName, out prevCnt) && prevCnt >= 2)
+                                continue;
+
+                            rankCounter++;
+                            if (actressName != "潜力新人")
+                                actressCounts[actressName] = (actressCounts.ContainsKey(actressName) ? actressCounts[actressName] : 0) + 1;
+
+                            byCode[code] = new VideoItem
+                            {
+                                ActressRank = rankCounter,
+                                ActressName = actressName,
+                                ActressJpName = actressName,
+                                Code = code,
+                                Title = title,
+                                StatusTag = isReserve ? "新人预约" : "近1月新人",
+                                ReleaseDate = string.IsNullOrEmpty(relDate) ? (isNewBadge ? "最新出道" : "-") : relDate,
+                                Source = "DMM新人",
+                                DetailUrl = "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=" + rawCid + "/",
+                                CoverUrl = cover,
+                                JableMatchState = "pending",
+                                IsNew = !seenSet.Contains(code)
+                            };
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (log != null) log(string.Format("[实力新人/{0}] 检索失败: {1}", src.Name, ex.Message));
+                }
+                doneSteps++;
+                if (onProgress != null) onProgress(doneSteps, totalSteps, src.Name);
+            }
+
+            // Fallback / supplement from AV-Wiki rookie search if DMM returned fewer than 12 items
+            if (byCode.Count < 12)
+            {
+                try
+                {
+                    string avwUrl = "https://av-wiki.net/?s=" + Uri.EscapeDataString("新人");
+                    string avwHtml = HttpGet(avwUrl, "", 8000);
+                    if (!string.IsNullOrEmpty(avwHtml))
+                    {
+                        foreach (Match artM in RxAvWikiArticle.Matches(avwHtml))
+                        {
+                            if (byCode.Count >= maxRookies) break;
+                            string art = artM.Value;
+
+                            var codeM = RxAvWikiCode.Match(art);
+                            if (!codeM.Success) continue;
+                            string code = codeM.Groups[1].Value.Trim().ToUpperInvariant();
+                            if (!Regex.IsMatch(code, @"^[A-Z]{2,6}-\d{3,4}$")) continue;
+
+                            string actText = "";
+                            var actM = RxAvWikiActress.Match(art);
+                            if (actM.Success) actText = CleanText(actM.Groups[1].Value);
+
+                            string title = "";
+                            var altM = RxImgAlt.Match(art);
+                            if (altM.Success) title = CleanText(altM.Groups[1].Value);
+
+                            if (RxCompilation.IsMatch(title ?? "")) continue;
+                            if (!RxRookieCue.IsMatch(title ?? "")) continue;
+
+                            if (byCode.ContainsKey(code))
+                            {
+                                byCode[code].Source = "DMM+AVWiki新人";
+                                continue;
+                            }
+
+                            string actressName = IsValidActressName(actText) ? actText : "潜力新人";
+                            int prevCnt;
+                            if (actressName != "潜力新人" && actressCounts.TryGetValue(actressName, out prevCnt) && prevCnt >= 2)
+                                continue;
+
+                            string cover = "";
+                            var dsM = RxAvWikiDataSrc.Match(art);
+                            if (dsM.Success) cover = dsM.Groups[1].Value;
+
+                            string detail = avwUrl;
+                            var rmM = RxAvWikiReadMore.Match(art);
+                            if (rmM.Success) detail = rmM.Groups[1].Value;
+
+                            rankCounter++;
+                            if (actressName != "潜力新人")
+                                actressCounts[actressName] = (actressCounts.ContainsKey(actressName) ? actressCounts[actressName] : 0) + 1;
+
+                            byCode[code] = new VideoItem
+                            {
+                                ActressRank = rankCounter,
+                                ActressName = actressName,
+                                ActressJpName = actressName,
+                                Code = code,
+                                Title = title,
+                                StatusTag = "近1月新人",
+                                ReleaseDate = "近期出道",
+                                Source = "AVWiki新人",
+                                DetailUrl = detail,
+                                CoverUrl = cover,
+                                JableMatchState = "pending",
+                                IsNew = !seenSet.Contains(code)
+                            };
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (log != null) log("[实力新人/AV-Wiki] 检索失败: " + ex.Message);
+                }
+            }
+            doneSteps++;
+            if (onProgress != null) onProgress(doneSteps, totalSteps, "实力新人汇总");
+
+            return byCode.Values
                 .OrderByDescending(x => x.IsNew)
                 .ThenBy(x => x.ActressRank)
                 .ThenByDescending(x => x.ReleaseDate)
@@ -2592,18 +2853,23 @@ namespace JableTop20Tracker
     public class MainForm : Form
     {
         Button btnCheck, btnMarkSeen, btnPush, btnEngine, btnReport, btnEditList, btnSchedule;
+        Button btnTabTop20, btnTabRookies;
         Button btnDetailPlay, btnToggleLang;
         CheckBox chkOnlyNew, chkOnlyJable, chkUpcoming;
         TextBox txtFilter, txtDetailIntro;
         ProgressBar progressBar;
-        Label lblStatus, lblDetailHeader, lblCoverHint;
+        Label lblStatus, lblDetailHeader, lblCoverHint, lblModuleHint;
         PictureBox picDetailCover;
         ToolTip statusTip;
         DataGridView grid;
 
         WatchlistData watchlist;
         PushConfig config;
+        List<VideoItem> top20Items = new List<VideoItem>();
+        List<VideoItem> rookieItems = new List<VideoItem>();
         List<VideoItem> allItems = new List<VideoItem>();
+        int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人（近1个月）
+        bool rookieLoaded = false;
         bool isRunning = false;
         bool showOriginalJp = false;
         int bgEnrichSeq = 0;
@@ -2616,7 +2882,7 @@ namespace JableTop20Tracker
         public MainForm()
         {
             AutoScaleMode = AutoScaleMode.None;
-            Text = "Jable Top 20 女优新片推送助手（便携版）";
+            Text = "Jable 新片助手（Top20 女优 + 实力新人 · 便携版）";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Size = UiScale.Sz(1220, 780);
             MinimumSize = UiScale.Sz(960, 600);
@@ -2667,6 +2933,37 @@ namespace JableTop20Tracker
             btnSchedule.Click += (s, e) => ToggleWindowsSchedule();
 
             topPanel.Controls.AddRange(new Control[] { btnCheck, btnMarkSeen, btnPush, btnEngine, btnReport, btnEditList, btnSchedule });
+
+            var modulePanel = new FlowLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                AutoSize = true,
+                AutoSizeMode = AutoSizeMode.GrowAndShrink,
+                Padding = UiScale.P(14, 6, 14, 8),
+                BackColor = Color.FromArgb(248, 250, 252),
+                WrapContents = true
+            };
+
+            btnTabTop20 = MakeButton("★ Top20 女优", Color.FromArgb(37, 99, 235), Color.White);
+            btnTabTop20.MinimumSize = UiScale.Sz(0, 34);
+            btnTabTop20.Padding = UiScale.P(14, 4, 14, 4);
+            btnTabTop20.Click += async (s, e) => await SwitchModuleAsync(0);
+
+            btnTabRookies = MakeButton("✦ 实力新人（近1个月）", Color.White, Color.FromArgb(51, 65, 85));
+            btnTabRookies.MinimumSize = UiScale.Sz(0, 34);
+            btnTabRookies.Padding = UiScale.P(14, 4, 14, 4);
+            btnTabRookies.Click += async (s, e) => await SwitchModuleAsync(1);
+
+            lblModuleHint = new Label
+            {
+                AutoSize = true,
+                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Microsoft YaHei UI", 9.2f),
+                Margin = UiScale.P(8, 8, 0, 4),
+                Text = "当前模块：Top20 女优（追踪自定义关注名单近期新作与预约）"
+            };
+
+            modulePanel.Controls.AddRange(new Control[] { btnTabTop20, btnTabRookies, lblModuleHint });
 
             var filterPanel = new FlowLayoutPanel
             {
@@ -2963,8 +3260,56 @@ namespace JableTop20Tracker
             Controls.Add(grid);
             Controls.Add(detailPanel);
             Controls.Add(filterPanel);
+            Controls.Add(modulePanel);
             Controls.Add(topPanel);
             Controls.Add(bottomPanel);
+            UpdateModuleTabStyles();
+        }
+
+        void UpdateModuleTabStyles()
+        {
+            if (btnTabTop20 == null || btnTabRookies == null) return;
+            bool isRookie = activeModule == 1;
+            btnTabTop20.BackColor = isRookie ? Color.White : Color.FromArgb(37, 99, 235);
+            btnTabTop20.ForeColor = isRookie ? Color.FromArgb(51, 65, 85) : Color.White;
+            btnTabTop20.FlatAppearance.BorderSize = isRookie ? 1 : 0;
+
+            btnTabRookies.BackColor = isRookie ? Color.FromArgb(16, 185, 129) : Color.White;
+            btnTabRookies.ForeColor = isRookie ? Color.White : Color.FromArgb(51, 65, 85);
+            btnTabRookies.FlatAppearance.BorderSize = isRookie ? 0 : 1;
+
+            if (lblModuleHint != null)
+            {
+                lblModuleHint.Text = isRookie
+                    ? "当前模块：实力新人（仅收录近 1 个月潜力新人女优，支持与 Top20 相同的 Jable 核验、翻译、封面与推送）"
+                    : "当前模块：Top20 女优（追踪自定义关注名单近期新作与预约）";
+            }
+        }
+
+        async Task SwitchModuleAsync(int moduleIdx)
+        {
+            if (moduleIdx == activeModule) return;
+            if (isRunning)
+            {
+                MessageBox.Show("当前正在扫描中，请等待本次扫描完成后再切换模块。", "提示");
+                return;
+            }
+            activeModule = moduleIdx;
+            allItems = activeModule == 1 ? rookieItems : top20Items;
+            UpdateModuleTabStyles();
+            RefreshGrid();
+            var visibleNew = allItems.Where(x => x.IsNew && (!chkOnlyJable.Checked || x.JableMatched)).ToList();
+            btnMarkSeen.Enabled = visibleNew.Count > 0;
+
+            if (activeModule == 1 && !rookieLoaded)
+            {
+                await RunCheckAsync();
+            }
+            else
+            {
+                string modName = activeModule == 1 ? "实力新人（近1个月）" : "Top20 女优";
+                UpdateStatus(string.Format("已切换至「{0}」：当前已缓存 {1} 部作品（未看新片 {2} 部）。", modName, allItems.Count, visibleNew.Count));
+            }
         }
 
         void UpdateDetailPanel()
@@ -3379,30 +3724,61 @@ namespace JableTop20Tracker
             config.includeUpcoming = chkUpcoming.Checked;
             config.onlyJableMatched = chkOnlyJable.Checked;
 
+            bool isRookieMode = activeModule == 1;
+            string modLabel = isRookieMode ? "实力新人（近1个月）" : "Top20 女优";
+
             var swTotal = Stopwatch.StartNew();
             progressBar.Minimum = 0;
             progressBar.Maximum = 100;
             progressBar.Value = 0;
-            UpdateStatus(string.Format("第 1/3 步：正在高速并发检索 {0} 位女优近期作品（DMM + AV-Wiki）...", watchlist.top20.Count));
+            UpdateStatus(isRookieMode
+                ? "第 1/3 步：正在检索近 1 个月潜力新人女优（FANZA 出道榜 + DMM 新人）..."
+                : string.Format("第 1/3 步：正在高速并发检索 {0} 位女优近期作品（DMM + AV-Wiki）...", watchlist.top20.Count));
 
             var errs = new List<string>();
             try
             {
                 // Stage 1: Fetch catalog concurrently (0 -> 45%)
-                allItems = await Task.Run(() => Fetcher.FetchAll(
-                    watchlist,
-                    config,
-                    (done, total, name) =>
-                    {
-                        BeginInvoke((Action)(() =>
+                var fetched = await Task.Run(() => isRookieMode
+                    ? Fetcher.FetchRookies(
+                        watchlist,
+                        config,
+                        (done, total, name) =>
                         {
-                            int pct = total > 0 ? (int)(done * 45.0 / total) : 45;
-                            progressBar.Value = Math.Min(45, pct);
-                            lblStatus.Text = string.Format("第 1/3 步：扫描作品 {0}/{1}（已完成 {2}）", done, total, name);
-                        }));
-                    },
-                    msg => { lock (errs) errs.Add(msg); }
-                ));
+                            BeginInvoke((Action)(() =>
+                            {
+                                int pct = total > 0 ? (int)(done * 45.0 / total) : 45;
+                                progressBar.Value = Math.Min(45, pct);
+                                lblStatus.Text = string.Format("第 1/3 步：拉取近1月实力新人 {0}/{1}（{2}）", done, total, name);
+                            }));
+                        },
+                        msg => { lock (errs) errs.Add(msg); }
+                    )
+                    : Fetcher.FetchAll(
+                        watchlist,
+                        config,
+                        (done, total, name) =>
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                int pct = total > 0 ? (int)(done * 45.0 / total) : 45;
+                                progressBar.Value = Math.Min(45, pct);
+                                lblStatus.Text = string.Format("第 1/3 步：扫描作品 {0}/{1}（已完成 {2}）", done, total, name);
+                            }));
+                        },
+                        msg => { lock (errs) errs.Add(msg); }
+                    ));
+
+                if (isRookieMode)
+                {
+                    rookieItems = fetched;
+                    rookieLoaded = true;
+                }
+                else
+                {
+                    top20Items = fetched;
+                }
+                allItems = fetched;
 
                 // Apply any locally cached Jable matches & translations instantaneously (0ms)
                 JableMatcher.ApplyCachedDataToAll(allItems);
@@ -3412,7 +3788,7 @@ namespace JableTop20Tracker
                 var verifyStats = new JableVerifyStats();
                 if (verifyScope.Count > 0)
                 {
-                    UpdateStatus(string.Format("第 2/3 步：正在核验 {0} 部候选影片的 Jable 收录状态（共抓到 {1} 部，已跳过已看旧片）...", verifyScope.Count, allItems.Count));
+                    UpdateStatus(string.Format("第 2/3 步：[{0}] 正在核验 {1} 部候选影片的 Jable 收录状态...", modLabel, verifyScope.Count));
                     verifyStats = await Task.Run(() => JableMatcher.VerifyAll(
                         verifyScope,
                         config,
@@ -3441,7 +3817,7 @@ namespace JableTop20Tracker
                 if (displayTargets.Count > 0 && config.translateToZh)
                 {
                     progressBar.Value = 90;
-                    UpdateStatus(string.Format("第 3/3 步：正在批量翻译 {0} 部影片中文标题...", displayTargets.Count));
+                    UpdateStatus(string.Format("第 3/3 步：[{0}] 正在批量翻译 {1} 部影片中文标题...", modLabel, displayTargets.Count));
                     await Task.Run(() => VideoEnricher.BatchTranslateTitles(displayTargets, msg => { lock (errs) errs.Add(msg); }));
                 }
 
@@ -3459,8 +3835,8 @@ namespace JableTop20Tracker
                     ReportGenerator.GenerateHtml(reportItems, allItems.Count, Program.ReportPath);
                 }
 
-                string msgDone = string.Format("完成（{0:0.0}秒，引擎：{1}）：扫描 {2} 部，核验新片 {3} 部 → Jable 已收录 {4} 部，过滤未收录 {5} 部",
-                    swTotal.Elapsed.TotalSeconds, verifyStats.ActiveEngine ?? "无", allItems.Count, verifyScope.Count, verifyStats.MatchedCount, verifyStats.NotFoundCount);
+                string msgDone = string.Format("[{0}] 完成（{1:0.0}秒，引擎：{2}）：扫描 {3} 部，核验新片 {4} 部 → Jable 已收录 {5} 部，过滤未收录 {6} 部",
+                    modLabel, swTotal.Elapsed.TotalSeconds, verifyStats.ActiveEngine ?? "无", allItems.Count, verifyScope.Count, verifyStats.MatchedCount, verifyStats.NotFoundCount);
                 if (allItems.Count == 0 && errs.Count > 0)
                     msgDone = "未能抓到任何作品（请确认本机已开启可访问 DMM 的系统代理）";
                 else if (verifyStats.ProbeFailedAll && verifyStats.BingRedirectedToCn)

@@ -36,6 +36,10 @@ namespace JableTop20Tracker
         public string tokenOrUrl { get; set; }
         public bool autoMarkSeen { get; set; }
         public bool includeUpcoming { get; set; }
+        public bool onlyJableMatched { get; set; }
+        public bool translateToZh { get; set; }
+        public string searchApiProvider { get; set; } // "auto", "serper", "brave"
+        public string searchApiKey { get; set; }
         public int maxPerActress { get; set; }
 
         public PushConfig()
@@ -44,6 +48,10 @@ namespace JableTop20Tracker
             tokenOrUrl = "";
             autoMarkSeen = false;
             includeUpcoming = true;
+            onlyJableMatched = true;
+            translateToZh = true;
+            searchApiProvider = "auto";
+            searchApiKey = "";
             maxPerActress = 8;
         }
     }
@@ -55,13 +63,69 @@ namespace JableTop20Tracker
         public string ActressJpName { get; set; }
         public string Code { get; set; }
         public string Title { get; set; }
+        public string TitleZh { get; set; }
+        public string JableTitle { get; set; }
+        public string JableSnippet { get; set; }
+        public string IntroJp { get; set; }
+        public string IntroZh { get; set; }
+        public string Studio { get; set; }
+        public string Duration { get; set; }
         public string StatusTag { get; set; } // "新作", "预约", "近期"
         public string ReleaseDate { get; set; }
         public string Source { get; set; }
         public string DetailUrl { get; set; }
         public string CoverUrl { get; set; }
-        public string JableUrl { get { return "https://jable.tv/videos/" + Code.ToLowerInvariant() + "/"; } }
+        public string MatchedJableUrl { get; set; }
+        public bool JableMatched { get; set; }
+        public string JableMatchState { get; set; } // "pending", "matched", "not_found", "error"
+        public bool HasChineseSub { get; set; }
         public bool IsNew { get; set; }
+
+        public string JableUrl
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(MatchedJableUrl))
+                    return MatchedJableUrl;
+                return "https://jable.tv/videos/" + (Code ?? "").ToLowerInvariant() + "/";
+            }
+        }
+
+        public string DisplayTitle
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(TitleZh)) return TitleZh;
+                if (!string.IsNullOrWhiteSpace(JableTitle)) return JableTitle;
+                return Title ?? "";
+            }
+        }
+
+        public string DisplayIntro
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(IntroZh)) return IntroZh;
+                if (!string.IsNullOrWhiteSpace(JableSnippet)) return JableSnippet;
+                return "";
+            }
+        }
+    }
+
+    public class VideoCacheEntry
+    {
+        public string code { get; set; }
+        public string state { get; set; } // "matched", "not_found"
+        public string jableUrl { get; set; }
+        public bool hasChineseSub { get; set; }
+        public string jableTitle { get; set; }
+        public string jableSnippet { get; set; }
+        public string introJp { get; set; }
+        public string studio { get; set; }
+        public string duration { get; set; }
+        public string titleZh { get; set; }
+        public string introZh { get; set; }
+        public string checkedAtUtc { get; set; }
     }
 
     static class Program
@@ -69,8 +133,18 @@ namespace JableTop20Tracker
         public static readonly string BaseDir = AppDomain.CurrentDomain.BaseDirectory;
         public static readonly string WatchlistPath = Path.Combine(BaseDir, "watchlist.json");
         public static readonly string ConfigPath = Path.Combine(BaseDir, "push_config.json");
+        public static readonly string CachePath = Path.Combine(BaseDir, "jable_cache.json");
+        public static readonly string ProbeLogPath = Path.Combine(BaseDir, "last_probe.log");
         public static readonly string ReportPath = Path.Combine(BaseDir, "latest_report.html");
         public static readonly string LogPath = Path.Combine(BaseDir, "last_run.log");
+
+        public static bool IsSafeHttpUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return false;
+            Uri u;
+            if (!Uri.TryCreate(url.Trim(), UriKind.Absolute, out u)) return false;
+            return u.Scheme == Uri.UriSchemeHttp || u.Scheme == Uri.UriSchemeHttps;
+        }
 
         [DllImport("user32.dll")]
         static extern bool SetProcessDPIAware();
@@ -80,7 +154,8 @@ namespace JableTop20Tracker
         {
             try { SetProcessDPIAware(); } catch { }
             ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072 | SecurityProtocolType.Tls12;
-            ServicePointManager.DefaultConnectionLimit = 16;
+            ServicePointManager.DefaultConnectionLimit = 32;
+            ServicePointManager.Expect100Continue = false;
 
             bool silent = args != null && args.Any(a => a.Equals("--silent", StringComparison.OrdinalIgnoreCase));
             bool cli = args != null && args.Any(a => a.Equals("--cli", StringComparison.OrdinalIgnoreCase));
@@ -282,19 +357,33 @@ namespace JableTop20Tracker
         static void RunSilentMode(bool consoleOut)
         {
             var logs = new List<string>();
-            logs.Add("[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] 开始后台检查 Top 20 女优新片...");
+            logs.Add("[" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "] 开始后台检查女优新片...");
             try
             {
                 var wl = LoadWatchlist();
                 var cfg = LoadConfig();
                 var items = Fetcher.FetchAll(wl, cfg, null, msg => logs.Add(msg));
-                var newItems = items.Where(x => x.IsNew).ToList();
-                logs.Add(string.Format("扫描完成：共抓取 {0} 条近期作品，其中未看过的新片 {1} 条。", items.Count, newItems.Count));
+                var newOnly = items.Where(x => x.IsNew).ToList();
+                var verifyStats = JableMatcher.VerifyAll(newOnly, cfg, wl, null, msg => logs.Add(msg), false, null);
+                logs.Add(string.Format("Jable 索引核验完成（引擎：{0}）：新片候选 {1} 部，命中 {2} 部，未收录 {3} 部，失败 {4} 部。",
+                    verifyStats.ActiveEngine ?? "无", newOnly.Count, verifyStats.MatchedCount, verifyStats.NotFoundCount, verifyStats.ErrorCount));
+                if (!string.IsNullOrWhiteSpace(verifyStats.DiagnosticSummary))
+                    logs.Add("引擎诊断：\n" + verifyStats.DiagnosticSummary);
 
-                if (newItems.Count > 0)
+                var candidates = newOnly.Where(x => !cfg.onlyJableMatched || x.JableMatched).ToList();
+                if (candidates.Count > 0 && cfg.translateToZh)
                 {
-                    ReportGenerator.GenerateHtml(newItems, items.Count, ReportPath);
-                    foreach (var it in newItems)
+                    VideoEnricher.BatchTranslateTitles(candidates, msg => logs.Add(msg));
+                    VideoEnricher.EnrichAndTranslateAll(candidates, false, true, null, msg => logs.Add(msg));
+                }
+
+                logs.Add(string.Format("扫描完成：共抓取 {0} 条近期作品，符合条件未看新片 {1} 条（仅 Jable 已收录={2}）。",
+                    items.Count, candidates.Count, cfg.onlyJableMatched));
+
+                if (candidates.Count > 0)
+                {
+                    ReportGenerator.GenerateHtml(candidates, items.Count, ReportPath);
+                    foreach (var it in candidates)
                     {
                         if (!wl.seenVideoCodes.Contains(it.Code, StringComparer.OrdinalIgnoreCase))
                             wl.seenVideoCodes.Add(it.Code);
@@ -303,15 +392,15 @@ namespace JableTop20Tracker
 
                     if (!string.IsNullOrWhiteSpace(cfg.tokenOrUrl) && cfg.channel != "none")
                     {
-                        string pushRes = Pusher.Push(cfg, newItems);
+                        string pushRes = Pusher.Push(cfg, candidates);
                         logs.Add("外部推送结果：" + pushRes);
                     }
 
                     if (!consoleOut)
                     {
                         ShowTrayNotification(
-                            string.Format("发现 {0} 部 Top 20 女优新片！", newItems.Count),
-                            string.Join("、", newItems.Take(5).Select(x => x.ActressName + " " + x.Code)) + (newItems.Count > 5 ? " 等" : "")
+                            string.Format("发现 {0} 部 Jable 已收录新片！", candidates.Count),
+                            string.Join("、", candidates.Take(5).Select(x => x.ActressName + " " + x.Code)) + (candidates.Count > 5 ? " 等" : "")
                         );
                     }
                 }
@@ -373,27 +462,75 @@ namespace JableTop20Tracker
         static readonly Regex RxCidNorm = new Regex(@"^(?:[a-z]_\d+|tk|k\d+|\d+)?([a-z]{2,6})0*(\d{3,4})(?:[a-z]{1,2})?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         // Filter out non-standard VR / omnibus / merch codes if desired? Keep VR labeled or include all credited works.
 
-        static string HttpGet(string url, string cookie)
+        public static string HttpGetWithMeta(string url, string cookie, int timeoutMs, out string finalHost, out int statusCode)
         {
+            finalHost = "";
+            statusCode = 0;
             var req = (HttpWebRequest)WebRequest.Create(url);
             req.Method = "GET";
-            req.Timeout = 12000;
-            req.ReadWriteTimeout = 12000;
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.KeepAlive = true;
             req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
             req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
             req.Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
-            req.Headers.Add("Accept-Language", "ja-JP,ja;q=0.9,zh-CN;q=0.8,en;q=0.7");
+            req.Headers.Add("Accept-Language", "zh-CN,zh;q=0.9,ja;q=0.8,en;q=0.7");
             if (!string.IsNullOrEmpty(cookie)) req.Headers.Add("Cookie", cookie);
 
             using (var resp = (HttpWebResponse)req.GetResponse())
-            using (var stream = resp.GetResponseStream())
-            using (var sr = new StreamReader(stream, Encoding.UTF8))
             {
-                return sr.ReadToEnd();
+                statusCode = (int)resp.StatusCode;
+                finalHost = resp.ResponseUri != null ? resp.ResponseUri.Host : "";
+                using (var stream = resp.GetResponseStream())
+                using (var sr = new StreamReader(stream, Encoding.UTF8))
+                {
+                    return sr.ReadToEnd();
+                }
             }
         }
 
-        static string CleanText(string s)
+        public static string HttpPostForm(string url, string formBody, string cookie, int timeoutMs, out string finalHost, out int statusCode)
+        {
+            finalHost = "";
+            statusCode = 0;
+            var req = (HttpWebRequest)WebRequest.Create(url);
+            req.Method = "POST";
+            req.Timeout = timeoutMs;
+            req.ReadWriteTimeout = timeoutMs;
+            req.KeepAlive = true;
+            req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+            req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+            req.ContentType = "application/x-www-form-urlencoded; charset=utf-8";
+            req.Accept = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
+            if (!string.IsNullOrEmpty(cookie)) req.Headers.Add("Cookie", cookie);
+            byte[] bytes = Encoding.UTF8.GetBytes(formBody ?? "");
+            req.ContentLength = bytes.Length;
+            using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+            using (var resp = (HttpWebResponse)req.GetResponse())
+            {
+                statusCode = (int)resp.StatusCode;
+                finalHost = resp.ResponseUri != null ? resp.ResponseUri.Host : "";
+                using (var stream = resp.GetResponseStream())
+                using (var sr = new StreamReader(stream, Encoding.UTF8))
+                {
+                    return sr.ReadToEnd();
+                }
+            }
+        }
+
+        public static string HttpGet(string url, string cookie)
+        {
+            return HttpGet(url, cookie, 6500);
+        }
+
+        public static string HttpGet(string url, string cookie, int timeoutMs)
+        {
+            string h;
+            int sc;
+            return HttpGetWithMeta(url, cookie, timeoutMs, out h, out sc);
+        }
+
+        public static string CleanText(string s)
         {
             if (string.IsNullOrEmpty(s)) return "";
             s = RxHtmlTag.Replace(s, " ");
@@ -433,13 +570,29 @@ namespace JableTop20Tracker
             var byCode = new Dictionary<string, VideoItem>(StringComparer.OrdinalIgnoreCase);
             string queryName = string.IsNullOrWhiteSpace(actress.jpName) ? actress.name : actress.jpName;
 
-            // Source 1: DMM Official DVD Catalog (sorted by date)
-            try
+            // Fetch DMM and AV-Wiki concurrently (instead of serially) to cut Stage 1 latency in half
+            string dmmHtml = null;
+            string avwHtml = null;
+            string dmmUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + Uri.EscapeDataString(queryName) + "/sort=date/";
+            string avwUrl = "https://av-wiki.net/?s=" + Uri.EscapeDataString(queryName);
+
+            var tDmm = Task.Run(() =>
             {
-                string dmmUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + Uri.EscapeDataString(queryName) + "/sort=date/";
-                string html = HttpGet(dmmUrl, "age_check_done=1");
+                try { dmmHtml = HttpGet(dmmUrl, "age_check_done=1", 5500); }
+                catch (Exception ex) { if (log != null) log(string.Format("[{0}] DMM 查询失败: {1}", actress.name, ex.Message)); }
+            });
+            var tAvw = Task.Run(() =>
+            {
+                try { avwHtml = HttpGet(avwUrl, "", 3500); }
+                catch (Exception ex) { if (log != null) log(string.Format("[{0}] AV-Wiki 查询失败: {1}", actress.name, ex.Message)); }
+            });
+            Task.WaitAll(tDmm, tAvw);
+
+            // Source 1: DMM Official DVD Catalog (sorted by date)
+            if (!string.IsNullOrEmpty(dmmHtml))
+            {
                 int added = 0;
-                foreach (Match liM in RxLi.Matches(html))
+                foreach (Match liM in RxLi.Matches(dmmHtml))
                 {
                     if (added >= cfg.maxPerActress * 2) break;
                     string li = liM.Value;
@@ -514,18 +667,12 @@ namespace JableTop20Tracker
                     added++;
                 }
             }
-            catch (Exception ex)
-            {
-                if (log != null) log(string.Format("[{0}] DMM 查询失败: {1}", actress.name, ex.Message));
-            }
 
             // Source 2: AV-Wiki (great for digital releases & clean codes)
-            try
+            if (!string.IsNullOrEmpty(avwHtml))
             {
-                string avwUrl = "https://av-wiki.net/?s=" + Uri.EscapeDataString(queryName);
-                string html = HttpGet(avwUrl, "");
                 int added = 0;
-                foreach (Match artM in RxAvWikiArticle.Matches(html))
+                foreach (Match artM in RxAvWikiArticle.Matches(avwHtml))
                 {
                     if (added >= cfg.maxPerActress) break;
                     string art = artM.Value;
@@ -576,10 +723,6 @@ namespace JableTop20Tracker
                     added++;
                 }
             }
-            catch (Exception ex)
-            {
-                if (log != null) log(string.Format("[{0}] AV-Wiki 查询失败: {1}", actress.name, ex.Message));
-            }
 
             return byCode.Values.Take(cfg.maxPerActress).ToList();
         }
@@ -592,8 +735,8 @@ namespace JableTop20Tracker
             int done = 0;
             int total = wl.top20.Count;
 
-            // Parallel with bounded concurrency (4 threads) to be fast yet polite
-            var sem = new SemaphoreSlim(4);
+            // Parallel with bounded concurrency (8 threads) + parallel DMM/AV-Wiki inside each actress
+            var sem = new SemaphoreSlim(8);
             var tasks = wl.top20.Select(actress => Task.Run(() =>
             {
                 sem.Wait();
@@ -629,6 +772,7 @@ namespace JableTop20Tracker
                 }
                 else
                 {
+                    item.JableMatchState = "pending";
                     merged[item.Code] = item;
                 }
             }
@@ -638,6 +782,1495 @@ namespace JableTop20Tracker
                 .ThenBy(x => x.ActressRank)
                 .ThenByDescending(x => x.ReleaseDate)
                 .ToList();
+        }
+    }
+
+    static class VideoCacheStore
+    {
+        static readonly object CacheLock = new object();
+        static Dictionary<string, VideoCacheEntry> _cache;
+
+        static Dictionary<string, VideoCacheEntry> EnsureLoaded()
+        {
+            if (_cache != null) return _cache;
+            var dict = new Dictionary<string, VideoCacheEntry>(StringComparer.OrdinalIgnoreCase);
+            try
+            {
+                if (File.Exists(Program.CachePath))
+                {
+                    var js = new JavaScriptSerializer { MaxJsonLength = 20 * 1024 * 1024 };
+                    var raw = js.Deserialize<Dictionary<string, VideoCacheEntry>>(File.ReadAllText(Program.CachePath, Encoding.UTF8));
+                    if (raw != null)
+                    {
+                        foreach (var kv in raw)
+                        {
+                            if (!string.IsNullOrWhiteSpace(kv.Key) && kv.Value != null)
+                                dict[kv.Key.Trim().ToUpperInvariant()] = kv.Value;
+                        }
+                    }
+                }
+            }
+            catch { }
+            _cache = dict;
+            return _cache;
+        }
+
+        public static VideoCacheEntry Get(string code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return null;
+            lock (CacheLock)
+            {
+                var map = EnsureLoaded();
+                VideoCacheEntry e;
+                if (map.TryGetValue(code.Trim().ToUpperInvariant(), out e)) return e;
+                return null;
+            }
+        }
+
+        public static void Set(string code, VideoCacheEntry entry)
+        {
+            if (string.IsNullOrWhiteSpace(code) || entry == null) return;
+            string key = code.Trim().ToUpperInvariant();
+            entry.code = key;
+            lock (CacheLock)
+            {
+                var map = EnsureLoaded();
+                map[key] = entry;
+            }
+        }
+
+        public static void Remove(string code)
+        {
+            if (string.IsNullOrWhiteSpace(code)) return;
+            lock (CacheLock)
+            {
+                var map = EnsureLoaded();
+                map.Remove(code.Trim().ToUpperInvariant());
+            }
+        }
+
+        public static void ClearNotFound()
+        {
+            lock (CacheLock)
+            {
+                var map = EnsureLoaded();
+                var keys = map.Where(kv => kv.Value != null && kv.Value.state != "matched").Select(kv => kv.Key).ToList();
+                foreach (var k in keys) map.Remove(k);
+            }
+            Save();
+        }
+
+        public static bool IsFreshNotFound(VideoCacheEntry e)
+        {
+            if (e == null || e.state != "not_found" || string.IsNullOrWhiteSpace(e.checkedAtUtc)) return false;
+            DateTime dt;
+            if (!DateTime.TryParse(
+                e.checkedAtUtc,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
+                out dt))
+                return false;
+            return (DateTime.UtcNow - dt).TotalHours < 2.0;
+        }
+
+        public static void Save()
+        {
+            lock (CacheLock)
+            {
+                try
+                {
+                    var map = EnsureLoaded();
+                    var ordered = new Dictionary<string, VideoCacheEntry>();
+                    foreach (var k in map.Keys.OrderBy(x => x, StringComparer.Ordinal))
+                        ordered[k] = map[k];
+                    var js = new JavaScriptSerializer { MaxJsonLength = 20 * 1024 * 1024 };
+                    File.WriteAllText(Program.CachePath, Program.FormatJson(js.Serialize(ordered)), new UTF8Encoding(false));
+                }
+                catch { }
+            }
+        }
+    }
+
+    public class JableVerifyStats
+    {
+        public int MatchedCount { get; set; }
+        public int NotFoundCount { get; set; }
+        public int ErrorCount { get; set; }
+        public int CachedCount { get; set; }
+        public string ActiveEngine { get; set; }
+        public bool ProbeFailedAll { get; set; }
+        public bool BingRedirectedToCn { get; set; }
+        public string DiagnosticSummary { get; set; }
+    }
+
+    static class JableMatcher
+    {
+        enum SearchEngineKind { SerperApi, BraveApi, BingRss, BingHtml, DuckDuckGoLite }
+
+        class SearchHit
+        {
+            public string Url;
+            public string Slug;
+            public string Title;
+            public string Snippet;
+        }
+
+        class EngineProbeResult
+        {
+            public SearchEngineKind Kind;
+            public bool ReturnedJableHits;
+            public bool RedirectedToCn;
+            public int StatusCode;
+            public string FinalHost;
+            public int RawCount;
+            public int HitCount;
+            public long ElapsedMs;
+            public string Error;
+        }
+
+        static string EngineDisplayName(SearchEngineKind k)
+        {
+            if (k == SearchEngineKind.SerperApi) return "Serper Google API";
+            if (k == SearchEngineKind.BraveApi) return "Brave Search API";
+            if (k == SearchEngineKind.BingRss) return "Bing RSS";
+            if (k == SearchEngineKind.BingHtml) return "Bing 网页";
+            return "DuckDuckGo Lite";
+        }
+
+        static readonly Regex RxAnchorTag = new Regex(@"<a\b([^>]*)>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxHrefAttr = new Regex(@"\bhref\s*=\s*[""']([^""']+)[""']", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDdgLiteSnippet = new Regex(@"<td\b[^>]*class\s*=\s*[""'][^""']*result-snippet[^""']*[""'][^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static readonly Regex RxRssItem = new Regex(@"<item\b[^>]*>([\s\S]*?)</item>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxRssTitle = new Regex(@"<title>([\s\S]*?)</title>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxRssLink = new Regex(@"<link>([\s\S]*?)</link>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxRssDesc = new Regex(@"<description>([\s\S]*?)</description>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxBingAlgo = new Regex(@"<li\b[^>]*class=""[^""]*b_algo[^""]*""[^>]*>([\s\S]*?)</li>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxBingH2 = new Regex(@"<h2\b[^>]*>[\s\S]*?<a[^>]+href=""([^""]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxBingCite = new Regex(@"<cite\b[^>]*>([\s\S]*?)</cite>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxBingP = new Regex(@"<p\b[^>]*>([\s\S]*?)</p>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDdgBlock = new Regex(@"<div\b[^>]*class=""[^""]*result__body[^""]*""[^>]*>([\s\S]*?)</div>\s*</div>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDdgLink = new Regex(@"<a\b[^>]*class=""[^""]*result__a[^""]*""[^>]+href=""([^""]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDdgSnippet = new Regex(@"class=""[^""]*result__snippet[^""]*""[^>]*>([\s\S]*?)</(?:a|div|span)>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxJableVideoUrl = new Regex(@"https?://(?:www\.)?jable\.tv/videos/([a-z0-9][a-z0-9-]{2,48})(?:/|\b|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxJableBarePath = new Regex(@"jable\.tv\s*(?:/|›|&rsaquo;|>)\s*videos\s*(?:/|›|&rsaquo;|>)\s*([a-z0-9][a-z0-9-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxBingUParam = new Regex(@"[?&]u=(a1[A-Za-z0-9\-_]+)", RegexOptions.Compiled);
+        static readonly Regex RxDdgUddg = new Regex(@"[?&]uddg=([^&""']+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static string DecodeRedirectUrl(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string s = WebUtility.HtmlDecode(raw).Trim();
+
+            var mU = RxBingUParam.Match(s);
+            if (mU.Success)
+            {
+                try
+                {
+                    string b64 = mU.Groups[1].Value.Substring(2).Replace('-', '+').Replace('_', '/');
+                    int mod = b64.Length % 4;
+                    if (mod > 0) b64 += new string('=', 4 - mod);
+                    string dec = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                    if (Program.IsSafeHttpUrl(dec)) return dec;
+                }
+                catch { }
+            }
+
+            var mDdg = RxDdgUddg.Match(s);
+            if (mDdg.Success)
+            {
+                try
+                {
+                    string dec = Uri.UnescapeDataString(mDdg.Groups[1].Value);
+                    if (Program.IsSafeHttpUrl(dec)) return dec;
+                }
+                catch { }
+            }
+
+            return s;
+        }
+
+        static string ExtractJableSlug(string text)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            string decoded = DecodeRedirectUrl(text);
+            var m = RxJableVideoUrl.Match(decoded);
+            if (m.Success) return m.Groups[1].Value.Trim().TrimEnd('-').ToLowerInvariant();
+            var m2 = RxJableBarePath.Match(decoded);
+            if (m2.Success) return m2.Groups[1].Value.Trim().TrimEnd('-').ToLowerInvariant();
+            return null;
+        }
+
+        static string CleanJableTitle(string rawTitle, string code)
+        {
+            string t = Fetcher.CleanText(rawTitle);
+            if (string.IsNullOrEmpty(t)) return "";
+            t = Regex.Replace(t, @"\s*[-|–—]\s*Jable\.TV.*$", "", RegexOptions.IgnoreCase).Trim();
+            t = Regex.Replace(t, @"\s*Jable\.TV.*$", "", RegexOptions.IgnoreCase).Trim();
+            if (!string.IsNullOrEmpty(code))
+            {
+                t = Regex.Replace(t, @"^\s*" + Regex.Escape(code) + @"(?:-[a-z0-9]+)?[\s:：\-–—]*", "", RegexOptions.IgnoreCase).Trim();
+            }
+            return t;
+        }
+
+        static string CleanJableSnippet(string rawSnippet)
+        {
+            string s = Fetcher.CleanText(rawSnippet);
+            if (string.IsNullOrEmpty(s)) return "";
+            s = Regex.Replace(s, @"https?://\S+", "").Trim();
+            s = Regex.Replace(s, @"Jable\.TV\s*(免費高清AV在線看|免费高清AV在线看|AV在線看)?", "", RegexOptions.IgnoreCase).Trim();
+            return s;
+        }
+
+        static List<SearchHit> ParseBingRss(string xml, out int rawItemCount)
+        {
+            var hits = new List<SearchHit>();
+            rawItemCount = 0;
+            if (string.IsNullOrEmpty(xml)) return hits;
+
+            foreach (Match m in RxRssItem.Matches(xml))
+            {
+                rawItemCount++;
+                string block = m.Groups[1].Value;
+                string link = RxRssLink.Match(block).Success ? RxRssLink.Match(block).Groups[1].Value : "";
+                string title = RxRssTitle.Match(block).Success ? RxRssTitle.Match(block).Groups[1].Value : "";
+                string desc = RxRssDesc.Match(block).Success ? RxRssDesc.Match(block).Groups[1].Value : "";
+
+                string slug = ExtractJableSlug(link) ?? ExtractJableSlug(desc) ?? ExtractJableSlug(title);
+                if (!string.IsNullOrEmpty(slug))
+                {
+                    hits.Add(new SearchHit
+                    {
+                        Slug = slug,
+                        Url = "https://jable.tv/videos/" + slug + "/",
+                        Title = Fetcher.CleanText(title),
+                        Snippet = CleanJableSnippet(desc)
+                    });
+                }
+            }
+            return hits;
+        }
+
+        static List<SearchHit> ParseBingHtml(string html, out int rawItemCount)
+        {
+            var hits = new List<SearchHit>();
+            rawItemCount = 0;
+            if (string.IsNullOrEmpty(html)) return hits;
+
+            foreach (Match m in RxBingAlgo.Matches(html))
+            {
+                rawItemCount++;
+                string block = m.Groups[1].Value;
+                string href = "";
+                string title = "";
+                var h2m = RxBingH2.Match(block);
+                if (h2m.Success)
+                {
+                    href = h2m.Groups[1].Value;
+                    title = Fetcher.CleanText(h2m.Groups[2].Value);
+                }
+                string cite = RxBingCite.Match(block).Success ? Fetcher.CleanText(RxBingCite.Match(block).Groups[1].Value) : "";
+                string desc = RxBingP.Match(block).Success ? CleanJableSnippet(RxBingP.Match(block).Groups[1].Value) : "";
+
+                string slug = ExtractJableSlug(href) ?? ExtractJableSlug(cite) ?? ExtractJableSlug(block);
+                if (!string.IsNullOrEmpty(slug))
+                {
+                    hits.Add(new SearchHit
+                    {
+                        Slug = slug,
+                        Url = "https://jable.tv/videos/" + slug + "/",
+                        Title = title,
+                        Snippet = desc
+                    });
+                }
+            }
+            return hits;
+        }
+
+        static List<SearchHit> ParseDuckDuckGoHtml(string html, out int rawItemCount)
+        {
+            var hits = new List<SearchHit>();
+            rawItemCount = 0;
+            if (string.IsNullOrEmpty(html)) return hits;
+
+            var blocks = RxDdgBlock.Matches(html);
+            if (blocks.Count > 0)
+            {
+                foreach (Match bm in blocks)
+                {
+                    string b = bm.Groups[1].Value;
+                    var lm = RxDdgLink.Match(b);
+                    if (!lm.Success) continue;
+                    rawItemCount++;
+                    string slug = ExtractJableSlug(lm.Groups[1].Value) ?? ExtractJableSlug(b);
+                    if (!string.IsNullOrEmpty(slug))
+                    {
+                        var sm = RxDdgSnippet.Match(b);
+                        hits.Add(new SearchHit
+                        {
+                            Slug = slug,
+                            Url = "https://jable.tv/videos/" + slug + "/",
+                            Title = Fetcher.CleanText(lm.Groups[2].Value),
+                            Snippet = sm.Success ? CleanJableSnippet(sm.Groups[1].Value) : ""
+                        });
+                    }
+                }
+            }
+            else
+            {
+                foreach (Match lm in RxDdgLink.Matches(html))
+                {
+                    rawItemCount++;
+                    string slug = ExtractJableSlug(lm.Groups[1].Value);
+                    if (!string.IsNullOrEmpty(slug))
+                    {
+                        hits.Add(new SearchHit
+                        {
+                            Slug = slug,
+                            Url = "https://jable.tv/videos/" + slug + "/",
+                            Title = Fetcher.CleanText(lm.Groups[2].Value),
+                            Snippet = ""
+                        });
+                    }
+                }
+            }
+            return hits;
+        }
+
+        static List<SearchHit> ParseDuckDuckGoLite(string html, out int rawItemCount)
+        {
+            var hits = new List<SearchHit>();
+            rawItemCount = 0;
+            if (string.IsNullOrEmpty(html)) return hits;
+
+            var snips = RxDdgLiteSnippet.Matches(html);
+            int snipIdx = 0;
+            foreach (Match am in RxAnchorTag.Matches(html))
+            {
+                string attrs = am.Groups[1].Value;
+                if (attrs.IndexOf("result-link", StringComparison.OrdinalIgnoreCase) < 0) continue;
+                var hm = RxHrefAttr.Match(attrs);
+                if (!hm.Success) continue;
+
+                rawItemCount++;
+                string href = hm.Groups[1].Value;
+                string title = Fetcher.CleanText(am.Groups[2].Value);
+                string snip = snipIdx < snips.Count ? CleanJableSnippet(snips[snipIdx].Groups[1].Value) : "";
+                snipIdx++;
+                string slug = ExtractJableSlug(href) ?? ExtractJableSlug(title) ?? ExtractJableSlug(snip);
+                if (!string.IsNullOrEmpty(slug))
+                {
+                    hits.Add(new SearchHit
+                    {
+                        Slug = slug,
+                        Url = "https://jable.tv/videos/" + slug + "/",
+                        Title = title,
+                        Snippet = snip
+                    });
+                }
+            }
+            if (hits.Count == 0)
+            {
+                int fbRaw;
+                var ddgFallback = ParseDuckDuckGoHtml(html, out fbRaw);
+                if (fbRaw > rawItemCount) rawItemCount = fbRaw;
+                hits.AddRange(ddgFallback);
+            }
+            return hits;
+        }
+
+        static List<SearchHit> QuerySerperApi(string apiKey, string query, int timeoutMs, out bool ok, out int rawCnt, out int statusCode, out string errMsg)
+        {
+            ok = false;
+            rawCnt = 0;
+            statusCode = 0;
+            errMsg = "";
+            var hits = new List<SearchHit>();
+            try
+            {
+                var js = new JavaScriptSerializer();
+                string payload = js.Serialize(new { q = query, num = 10, gl = "us", hl = "zh-tw" });
+                var req = (HttpWebRequest)WebRequest.Create("https://google.serper.dev/search");
+                req.Method = "POST";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.KeepAlive = true;
+                req.ContentType = "application/json; charset=utf-8";
+                req.Headers.Add("X-API-KEY", apiKey.Trim());
+                byte[] bytes = Encoding.UTF8.GetBytes(payload);
+                req.ContentLength = bytes.Length;
+                using (var s = req.GetRequestStream()) s.Write(bytes, 0, bytes.Length);
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    statusCode = (int)resp.StatusCode;
+                    string json = sr.ReadToEnd();
+                    var root = js.DeserializeObject(json) as Dictionary<string, object>;
+                    if (root != null)
+                    {
+                        ok = true;
+                        var org = root.ContainsKey("organic") ? root["organic"] as object[] : null;
+                        if (org != null)
+                        {
+                            foreach (var itemObj in org)
+                            {
+                                var obj = itemObj as Dictionary<string, object>;
+                                if (obj == null) continue;
+                                rawCnt++;
+                                string link = obj.ContainsKey("link") ? Convert.ToString(obj["link"]) : "";
+                                string title = obj.ContainsKey("title") ? Convert.ToString(obj["title"]) : "";
+                                string snip = obj.ContainsKey("snippet") ? Convert.ToString(obj["snippet"]) : "";
+                                string slug = ExtractJableSlug(link) ?? ExtractJableSlug(snip);
+                                if (!string.IsNullOrEmpty(slug))
+                                {
+                                    hits.Add(new SearchHit
+                                    {
+                                        Slug = slug,
+                                        Url = "https://jable.tv/videos/" + slug + "/",
+                                        Title = Fetcher.CleanText(title),
+                                        Snippet = CleanJableSnippet(snip)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (WebException wex)
+            {
+                var r = wex.Response as HttpWebResponse;
+                if (r != null) statusCode = (int)r.StatusCode;
+                errMsg = wex.Message;
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+            }
+            return hits;
+        }
+
+        static List<SearchHit> QueryBraveApi(string apiKey, string query, int timeoutMs, out bool ok, out int rawCnt, out int statusCode, out string errMsg)
+        {
+            ok = false;
+            rawCnt = 0;
+            statusCode = 0;
+            errMsg = "";
+            var hits = new List<SearchHit>();
+            try
+            {
+                string url = "https://api.search.brave.com/res/v1/web/search?q=" + Uri.EscapeDataString(query) + "&safesearch=off&count=10";
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Timeout = timeoutMs;
+                req.ReadWriteTimeout = timeoutMs;
+                req.KeepAlive = true;
+                req.AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate;
+                req.Accept = "application/json";
+                req.Headers.Add("X-Subscription-Token", apiKey.Trim());
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var sr = new StreamReader(resp.GetResponseStream(), Encoding.UTF8))
+                {
+                    statusCode = (int)resp.StatusCode;
+                    string json = sr.ReadToEnd();
+                    var js = new JavaScriptSerializer { MaxJsonLength = 8 * 1024 * 1024 };
+                    var root = js.DeserializeObject(json) as Dictionary<string, object>;
+                    if (root != null)
+                    {
+                        ok = true;
+                        var web = root.ContainsKey("web") ? root["web"] as Dictionary<string, object> : null;
+                        var results = web != null && web.ContainsKey("results") ? web["results"] as object[] : null;
+                        if (results != null)
+                        {
+                            foreach (var itemObj in results)
+                            {
+                                var obj = itemObj as Dictionary<string, object>;
+                                if (obj == null) continue;
+                                rawCnt++;
+                                string link = obj.ContainsKey("url") ? Convert.ToString(obj["url"]) : "";
+                                string title = obj.ContainsKey("title") ? Convert.ToString(obj["title"]) : "";
+                                string snip = obj.ContainsKey("description") ? Convert.ToString(obj["description"]) : "";
+                                string slug = ExtractJableSlug(link) ?? ExtractJableSlug(snip);
+                                if (!string.IsNullOrEmpty(slug))
+                                {
+                                    hits.Add(new SearchHit
+                                    {
+                                        Slug = slug,
+                                        Url = "https://jable.tv/videos/" + slug + "/",
+                                        Title = Fetcher.CleanText(title),
+                                        Snippet = CleanJableSnippet(snip)
+                                    });
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            catch (WebException wex)
+            {
+                var r = wex.Response as HttpWebResponse;
+                if (r != null) statusCode = (int)r.StatusCode;
+                errMsg = wex.Message;
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+            }
+            return hits;
+        }
+
+        static List<SearchHit> QuerySingleEngine(SearchEngineKind engine, PushConfig cfg, string query, int timeoutMs, out bool engineOk, out int rawCnt, out int statusCode, out string finalHost, out string errMsg, Action<string> log)
+        {
+            engineOk = false;
+            rawCnt = 0;
+            statusCode = 0;
+            finalHost = "";
+            errMsg = "";
+            string encQ = Uri.EscapeDataString(query);
+
+            if (engine == SearchEngineKind.SerperApi)
+            {
+                finalHost = "google.serper.dev";
+                var res = QuerySerperApi(cfg != null ? (cfg.searchApiKey ?? "") : "", query, timeoutMs, out engineOk, out rawCnt, out statusCode, out errMsg);
+                if (!engineOk && !string.IsNullOrEmpty(errMsg) && log != null) log("Serper API 错误 (HTTP " + statusCode + "): " + errMsg);
+                return res;
+            }
+            if (engine == SearchEngineKind.BraveApi)
+            {
+                finalHost = "api.search.brave.com";
+                var res = QueryBraveApi(cfg != null ? (cfg.searchApiKey ?? "") : "", query, timeoutMs, out engineOk, out rawCnt, out statusCode, out errMsg);
+                if (!engineOk && !string.IsNullOrEmpty(errMsg) && log != null) log("Brave API 错误 (HTTP " + statusCode + "): " + errMsg);
+                return res;
+            }
+
+            try
+            {
+                if (engine == SearchEngineKind.BingRss)
+                {
+                    string xml = Fetcher.HttpGetWithMeta("https://www.bing.com/search?format=rss&adlt=off&ensearch=1&cc=US&setlang=en&q=" + encQ, "SRCHHPGUSR=ADLT=OFF", timeoutMs, out finalHost, out statusCode);
+                    if (!string.IsNullOrEmpty(xml) && xml.IndexOf("<channel", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        engineOk = true;
+                        return ParseBingRss(xml, out rawCnt);
+                    }
+                    errMsg = "非 RSS 响应";
+                }
+                else if (engine == SearchEngineKind.BingHtml)
+                {
+                    string html = Fetcher.HttpGetWithMeta("https://www.bing.com/search?adlt=off&ensearch=1&cc=US&setlang=en&q=" + encQ, "SRCHHPGUSR=ADLT=OFF", timeoutMs, out finalHost, out statusCode);
+                    if (!string.IsNullOrEmpty(html) && html.IndexOf("bing", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        engineOk = true;
+                        return ParseBingHtml(html, out rawCnt);
+                    }
+                    errMsg = "非 Bing 页面";
+                }
+                else
+                {
+                    string html = Fetcher.HttpPostForm("https://lite.duckduckgo.com/lite/", "q=" + encQ + "&kp=-2", "", timeoutMs, out finalHost, out statusCode);
+                    if (statusCode == 202)
+                    {
+                        errMsg = "HTTP 202（限流/挑战页）";
+                        return new List<SearchHit>();
+                    }
+                    if (!string.IsNullOrEmpty(html) && html.IndexOf("duckduckgo", StringComparison.OrdinalIgnoreCase) >= 0)
+                    {
+                        engineOk = true;
+                        return ParseDuckDuckGoLite(html, out rawCnt);
+                    }
+                    errMsg = "空响应";
+                }
+            }
+            catch (WebException wex)
+            {
+                var r = wex.Response as HttpWebResponse;
+                if (r != null)
+                {
+                    statusCode = (int)r.StatusCode;
+                    finalHost = r.ResponseUri != null ? r.ResponseUri.Host : "";
+                }
+                errMsg = wex.Message;
+                if (log != null) log(EngineDisplayName(engine) + " 索引查询失败: " + wex.Message);
+            }
+            catch (Exception ex)
+            {
+                errMsg = ex.Message;
+                if (log != null) log(EngineDisplayName(engine) + " 索引查询失败: " + ex.Message);
+            }
+
+            return new List<SearchHit>();
+        }
+
+        static string BuildProbeQuery(WatchlistData wl)
+        {
+            var sampleCodes = new List<string>();
+            if (wl != null && wl.seenVideoCodes != null)
+            {
+                foreach (var c in wl.seenVideoCodes.Reverse<string>())
+                {
+                    if (!string.IsNullOrWhiteSpace(c) && Regex.IsMatch(c, @"^[A-Z]{2,6}-\d{3,4}$"))
+                    {
+                        sampleCodes.Add("\"" + c + "\"");
+                        if (sampleCodes.Count >= 3) break;
+                    }
+                }
+            }
+            if (sampleCodes.Count == 0)
+                return "site:jable.tv (\"SNOS-525\" OR \"IPZZ-983\" OR \"SODS-099\")";
+            return "site:jable.tv (" + string.Join(" OR ", sampleCodes) + ")";
+        }
+
+        // Fast 1-shot parallel probe: detects which public search engine returns jable.tv/videos/ on current network/proxy
+        static List<SearchEngineKind> ProbeHealthyEngines(PushConfig cfg, WatchlistData wl, out bool bingToCn, out string diagnosticText, Action<string> log)
+        {
+            bingToCn = false;
+            var candidateKinds = new List<SearchEngineKind>();
+
+            bool hasApiKey = cfg != null && !string.IsNullOrWhiteSpace(cfg.searchApiKey);
+            if (hasApiKey && string.Equals(cfg.searchApiProvider, "serper", StringComparison.OrdinalIgnoreCase))
+                candidateKinds.Add(SearchEngineKind.SerperApi);
+            else if (hasApiKey && string.Equals(cfg.searchApiProvider, "brave", StringComparison.OrdinalIgnoreCase))
+                candidateKinds.Add(SearchEngineKind.BraveApi);
+
+            // Always include free public engines as fallback or default
+            candidateKinds.Add(SearchEngineKind.BingRss);
+            candidateKinds.Add(SearchEngineKind.BingHtml);
+            candidateKinds.Add(SearchEngineKind.DuckDuckGoLite);
+
+            string probeQ = BuildProbeQuery(wl);
+            var results = new EngineProbeResult[candidateKinds.Count];
+            var tasks = new Task[candidateKinds.Count];
+
+            for (int i = 0; i < candidateKinds.Count; i++)
+            {
+                int idx = i;
+                var kind = candidateKinds[i];
+                tasks[i] = Task.Run(() =>
+                {
+                    var sw = Stopwatch.StartNew();
+                    bool ok;
+                    int rawCnt, sc;
+                    string host, err;
+                    var hits = QuerySingleEngine(kind, cfg, probeQ, 6000, out ok, out rawCnt, out sc, out host, out err, log);
+                    sw.Stop();
+                    bool isCn = !string.IsNullOrEmpty(host) && host.StartsWith("cn.", StringComparison.OrdinalIgnoreCase);
+                    results[idx] = new EngineProbeResult
+                    {
+                        Kind = kind,
+                        ReturnedJableHits = ok && hits.Count > 0,
+                        RedirectedToCn = isCn,
+                        StatusCode = sc,
+                        FinalHost = host,
+                        RawCount = rawCnt,
+                        HitCount = hits.Count,
+                        ElapsedMs = sw.ElapsedMilliseconds,
+                        Error = err
+                    };
+                });
+            }
+            Task.WaitAll(tasks);
+
+            var sbDiag = new StringBuilder();
+            sbDiag.AppendLine("探测时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+            sbDiag.AppendLine("探测语句：" + probeQ);
+            foreach (var r in results)
+            {
+                if (r == null) continue;
+                if (r.RedirectedToCn) bingToCn = true;
+                string statusText = r.ReturnedJableHits
+                    ? string.Format("✓ 可用（命中 {0}/{1} 条，{2}ms，主机 {3}）", r.HitCount, r.RawCount, r.ElapsedMs, r.FinalHost)
+                    : string.Format("✗ 无有效命中（HTTP {0}，主机 {1}，原始 {2} 条，{3}ms{4}）",
+                        r.StatusCode,
+                        string.IsNullOrEmpty(r.FinalHost) ? "-" : r.FinalHost,
+                        r.RawCount,
+                        r.ElapsedMs,
+                        string.IsNullOrEmpty(r.Error) ? (r.RedirectedToCn ? "，被代理直连至国内版 cn.bing.com 已屏蔽" : "，可能被安全搜索过滤") : ("，" + r.Error));
+                sbDiag.AppendLine(string.Format("- {0}: {1}", EngineDisplayName(r.Kind), statusText));
+            }
+            diagnosticText = sbDiag.ToString().Trim();
+            try { File.WriteAllText(Program.ProbeLogPath, diagnosticText, new UTF8Encoding(false)); } catch { }
+
+            // Prioritize configured official API if healthy; otherwise fastest healthy free engine
+            var healthy = results
+                .Where(r => r != null && r.ReturnedJableHits)
+                .OrderBy(r => (r.Kind == SearchEngineKind.SerperApi || r.Kind == SearchEngineKind.BraveApi) ? 0 : 1)
+                .ThenBy(r => r.ElapsedMs)
+                .Select(r => r.Kind)
+                .ToList();
+            return healthy;
+        }
+
+        static List<SearchHit> QueryWithHealthyEngines(List<SearchEngineKind> engines, PushConfig cfg, string query, out bool anyEngineSucceeded, out int maxRawCount, Action<string> log)
+        {
+            anyEngineSucceeded = false;
+            maxRawCount = 0;
+            if (engines == null || engines.Count == 0) return new List<SearchHit>();
+
+            foreach (var eng in engines)
+            {
+                bool ok;
+                int rawCnt, sc;
+                string host, err;
+                var hits = QuerySingleEngine(eng, cfg, query, 6000, out ok, out rawCnt, out sc, out host, out err, log);
+                if (ok)
+                {
+                    anyEngineSucceeded = true;
+                    maxRawCount = rawCnt;
+                    return hits;
+                }
+            }
+            return new List<SearchHit>();
+        }
+
+        public static void ApplyCachedDataToAll(List<VideoItem> items)
+        {
+            if (items == null) return;
+            foreach (var it in items)
+            {
+                var cached = VideoCacheStore.Get(it.Code);
+                if (cached != null)
+                {
+                    if (cached.state == "matched" && Program.IsSafeHttpUrl(cached.jableUrl))
+                        ApplyCacheToItem(it, cached);
+                    else if (VideoCacheStore.IsFreshNotFound(cached))
+                        ApplyCacheToItem(it, cached);
+                    else
+                    {
+                        // Preserve any previously translated text while keeping verification pending
+                        if (!string.IsNullOrWhiteSpace(cached.titleZh)) it.TitleZh = cached.titleZh;
+                        if (!string.IsNullOrWhiteSpace(cached.introZh)) it.IntroZh = cached.introZh;
+                        if (!string.IsNullOrWhiteSpace(cached.introJp)) it.IntroJp = cached.introJp;
+                        if (!string.IsNullOrWhiteSpace(cached.studio)) it.Studio = cached.studio;
+                        if (!string.IsNullOrWhiteSpace(cached.duration)) it.Duration = cached.duration;
+                    }
+                }
+            }
+        }
+
+        static SearchHit FindBestMatchForCode(List<SearchHit> hits, string code)
+        {
+            if (hits == null || hits.Count == 0 || string.IsNullOrWhiteSpace(code)) return null;
+            string codeLower = code.Trim().ToLowerInvariant();
+            SearchHit best = null;
+            int bestScore = -1;
+
+            foreach (var h in hits)
+            {
+                if (h == null || string.IsNullOrEmpty(h.Slug)) continue;
+                string slug = h.Slug.ToLowerInvariant();
+                int score = -1;
+                if (slug == codeLower + "-c")
+                    score = 30; // Prefer Chinese-subbed edition when available
+                else if (slug == codeLower)
+                    score = 20; // Exact standard code URL
+                else if (slug.StartsWith(codeLower + "-", StringComparison.Ordinal))
+                    score = (slug.EndsWith("-c", StringComparison.Ordinal) || slug.Contains("-ch")) ? 25 : 10;
+
+                if (score > 0 && !string.IsNullOrEmpty(h.Title)) score += 2;
+                if (score > bestScore)
+                {
+                    bestScore = score;
+                    best = h;
+                }
+            }
+            return best;
+        }
+
+        static void ApplyCacheToItem(VideoItem item, VideoCacheEntry entry)
+        {
+            if (item == null || entry == null) return;
+            item.JableMatchState = entry.state ?? "pending";
+            item.JableMatched = (entry.state == "matched" && Program.IsSafeHttpUrl(entry.jableUrl));
+            if (item.JableMatched)
+            {
+                item.MatchedJableUrl = entry.jableUrl;
+                item.HasChineseSub = entry.hasChineseSub;
+                if (!string.IsNullOrWhiteSpace(entry.jableTitle)) item.JableTitle = entry.jableTitle;
+                if (!string.IsNullOrWhiteSpace(entry.jableSnippet)) item.JableSnippet = entry.jableSnippet;
+            }
+            if (!string.IsNullOrWhiteSpace(entry.introJp)) item.IntroJp = entry.introJp;
+            if (!string.IsNullOrWhiteSpace(entry.studio)) item.Studio = entry.studio;
+            if (!string.IsNullOrWhiteSpace(entry.duration)) item.Duration = entry.duration;
+            if (!string.IsNullOrWhiteSpace(entry.titleZh)) item.TitleZh = entry.titleZh;
+            if (!string.IsNullOrWhiteSpace(entry.introZh)) item.IntroZh = entry.introZh;
+        }
+
+        static void ApplyMatchHit(VideoItem item, SearchHit best)
+        {
+            string cleanTitle = CleanJableTitle(best.Title, item.Code);
+            bool hasCnSub = best.Slug.EndsWith("-c", StringComparison.OrdinalIgnoreCase)
+                || best.Slug.IndexOf("-ch", StringComparison.OrdinalIgnoreCase) >= 0
+                || (best.Title ?? "").IndexOf("中文字幕", StringComparison.OrdinalIgnoreCase) >= 0
+                || (best.Title ?? "").IndexOf("中字", StringComparison.OrdinalIgnoreCase) >= 0;
+
+            item.JableMatched = true;
+            item.JableMatchState = "matched";
+            item.MatchedJableUrl = best.Url;
+            item.HasChineseSub = hasCnSub;
+            if (!string.IsNullOrWhiteSpace(cleanTitle)) item.JableTitle = cleanTitle;
+            if (!string.IsNullOrWhiteSpace(best.Snippet)) item.JableSnippet = best.Snippet;
+
+            var existing = VideoCacheStore.Get(item.Code) ?? new VideoCacheEntry { code = item.Code };
+            existing.state = "matched";
+            existing.jableUrl = best.Url;
+            existing.hasChineseSub = hasCnSub;
+            if (!string.IsNullOrWhiteSpace(cleanTitle)) existing.jableTitle = cleanTitle;
+            if (!string.IsNullOrWhiteSpace(best.Snippet)) existing.jableSnippet = best.Snippet;
+            existing.checkedAtUtc = DateTime.UtcNow.ToString("o");
+            VideoCacheStore.Set(item.Code, existing);
+        }
+
+        public static void VerifySingle(VideoItem item, PushConfig cfg, WatchlistData wl, Action<string> log)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(item.Code)) return;
+            VideoCacheStore.Remove(item.Code);
+            bool bingCn;
+            string diag;
+            var engines = ProbeHealthyEngines(cfg, wl, out bingCn, out diag, log);
+            bool ok = false;
+            int rawCnt = 0;
+            var hits = engines.Count > 0
+                ? QueryWithHealthyEngines(engines, cfg, "site:jable.tv \"" + item.Code + "\"", out ok, out rawCnt, log)
+                : new List<SearchHit>();
+            var best = FindBestMatchForCode(hits, item.Code);
+            if (best != null)
+            {
+                ApplyMatchHit(item, best);
+            }
+            else if (ok)
+            {
+                item.JableMatched = false;
+                item.JableMatchState = "not_found";
+                item.MatchedJableUrl = null;
+                VideoCacheStore.Set(item.Code, new VideoCacheEntry
+                {
+                    code = item.Code,
+                    state = "not_found",
+                    checkedAtUtc = DateTime.UtcNow.ToString("o")
+                });
+            }
+            else
+            {
+                item.JableMatched = false;
+                item.JableMatchState = "error";
+            }
+            VideoCacheStore.Save();
+        }
+
+        public static JableVerifyStats VerifyAll(List<VideoItem> items, PushConfig cfg, WatchlistData wl, Action<int, int, string> onProgress, Action<string> log, bool forceRecheckNotFound, Action onBatchUpdated)
+        {
+            var stats = new JableVerifyStats();
+            if (items == null || items.Count == 0) return stats;
+
+            var toCheck = new List<VideoItem>();
+            int total = items.Count;
+            int done = 0;
+
+            foreach (var it in items)
+            {
+                var cached = VideoCacheStore.Get(it.Code);
+                if (cached != null && cached.state == "matched" && Program.IsSafeHttpUrl(cached.jableUrl))
+                {
+                    ApplyCacheToItem(it, cached);
+                    stats.MatchedCount++;
+                    stats.CachedCount++;
+                    done++;
+                }
+                else if (!forceRecheckNotFound && VideoCacheStore.IsFreshNotFound(cached))
+                {
+                    ApplyCacheToItem(it, cached);
+                    stats.NotFoundCount++;
+                    stats.CachedCount++;
+                    done++;
+                }
+                else
+                {
+                    if (cached != null) ApplyCacheToItem(it, cached);
+                    it.JableMatchState = "pending";
+                    it.JableMatched = false;
+                    toCheck.Add(it);
+                }
+            }
+
+            if (onProgress != null && done > 0)
+                onProgress(done, total, "命中本地缓存 " + done + " 部");
+            if (done > 0 && onBatchUpdated != null)
+                onBatchUpdated();
+
+            if (toCheck.Count == 0)
+            {
+                stats.ActiveEngine = "本地缓存";
+                return stats;
+            }
+
+            // If user configured an official API (Serper / Brave), use it directly without wasting 6s probing Bing/DDG or extra credits
+            List<SearchEngineKind> healthyEngines;
+            bool hasConfiguredApi = cfg != null && !string.IsNullOrWhiteSpace(cfg.searchApiKey)
+                && (string.Equals(cfg.searchApiProvider, "serper", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(cfg.searchApiProvider, "brave", StringComparison.OrdinalIgnoreCase));
+
+            if (hasConfiguredApi)
+            {
+                var apiKind = string.Equals(cfg.searchApiProvider, "serper", StringComparison.OrdinalIgnoreCase)
+                    ? SearchEngineKind.SerperApi
+                    : SearchEngineKind.BraveApi;
+                healthyEngines = new List<SearchEngineKind> { apiKind };
+                stats.ActiveEngine = EngineDisplayName(apiKind);
+                if (onProgress != null) onProgress(done, total, "直连 " + stats.ActiveEngine + " 核验中");
+            }
+            else
+            {
+                // Probe healthy free public search engine once (<= 6s parallel)
+                if (onProgress != null) onProgress(done, total, "正在探测可用公开搜索引擎...");
+                bool bingCn;
+                string diag;
+                healthyEngines = ProbeHealthyEngines(cfg, wl, out bingCn, out diag, log);
+                stats.BingRedirectedToCn = bingCn;
+                stats.DiagnosticSummary = diag;
+                if (healthyEngines.Count == 0)
+                {
+                    stats.ProbeFailedAll = true;
+                    stats.ActiveEngine = "无可用引擎";
+                    foreach (var it in toCheck)
+                    {
+                        it.JableMatched = false;
+                        it.JableMatchState = "error";
+                        stats.ErrorCount++;
+                    }
+                    return stats;
+                }
+                stats.ActiveEngine = EngineDisplayName(healthyEngines[0]);
+                if (onProgress != null) onProgress(done, total, "使用 " + stats.ActiveEngine + " 核验中");
+            }
+
+            var batches = new List<List<VideoItem>>();
+            const int batchSize = 4;
+            for (int i = 0; i < toCheck.Count; i += batchSize)
+            {
+                batches.Add(toCheck.Skip(i).Take(batchSize).ToList());
+            }
+
+            var lockObj = new object();
+            int dirtyCount = 0;
+            var sem = new SemaphoreSlim(6);
+            var firstApiErr = "";
+            var tasks = batches.Select(batch => Task.Run(() =>
+            {
+                sem.Wait();
+                try
+                {
+                    string q = batch.Count == 1
+                        ? "site:jable.tv \"" + batch[0].Code + "\""
+                        : "site:jable.tv (" + string.Join(" OR ", batch.Select(x => "\"" + x.Code + "\"")) + ")";
+
+                    bool ok;
+                    int rawCnt;
+                    string batchErr = "";
+                    var hits = QueryWithHealthyEngines(healthyEngines, cfg, q, out ok, out rawCnt, msg => { if (string.IsNullOrEmpty(batchErr)) batchErr = msg; if (log != null) log(msg); });
+                    if (!ok && !string.IsNullOrEmpty(batchErr))
+                    {
+                        lock (lockObj) { if (string.IsNullOrEmpty(firstApiErr)) firstApiErr = batchErr; }
+                    }
+
+                    bool batchHadMatch = false;
+                    foreach (var it in batch)
+                    {
+                        var best = FindBestMatchForCode(hits, it.Code);
+
+                        if (best == null && ok && batch.Count > 1 && rawCnt >= 8)
+                        {
+                            bool subOk;
+                            int subRaw;
+                            var subHits = QueryWithHealthyEngines(healthyEngines, cfg, "site:jable.tv \"" + it.Code + "\"", out subOk, out subRaw, log);
+                            if (subOk) ok = true;
+                            best = FindBestMatchForCode(subHits, it.Code);
+                        }
+
+                        bool shouldSaveNow = false;
+                        lock (lockObj)
+                        {
+                            if (best != null)
+                            {
+                                ApplyMatchHit(it, best);
+                                stats.MatchedCount++;
+                                batchHadMatch = true;
+                            }
+                            else if (ok)
+                            {
+                                it.JableMatched = false;
+                                it.JableMatchState = "not_found";
+                                it.MatchedJableUrl = null;
+                                var existing = VideoCacheStore.Get(it.Code) ?? new VideoCacheEntry { code = it.Code };
+                                existing.state = "not_found";
+                                existing.jableUrl = "";
+                                existing.checkedAtUtc = DateTime.UtcNow.ToString("o");
+                                VideoCacheStore.Set(it.Code, existing);
+                                stats.NotFoundCount++;
+                            }
+                            else
+                            {
+                                it.JableMatched = false;
+                                it.JableMatchState = "error";
+                                stats.ErrorCount++;
+                            }
+
+                            done++;
+                            dirtyCount++;
+                            if (dirtyCount >= 12) { dirtyCount = 0; shouldSaveNow = true; }
+                            if (onProgress != null) onProgress(done, total, stats.ActiveEngine + " · " + it.Code);
+                        }
+                        if (shouldSaveNow) VideoCacheStore.Save();
+                    }
+
+                    if (batchHadMatch && onBatchUpdated != null) onBatchUpdated();
+                }
+                finally
+                {
+                    sem.Release();
+                }
+            })).ToArray();
+
+            Task.WaitAll(tasks);
+            VideoCacheStore.Save();
+            if (hasConfiguredApi)
+            {
+                var sbApi = new StringBuilder();
+                sbApi.AppendLine("核验时间：" + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
+                sbApi.AppendLine("当前引擎：" + stats.ActiveEngine + "（直连模式，已跳过免费引擎探测）");
+                sbApi.AppendLine(string.Format("本次结果：请求 {0} 批，命中 {1} 部，未收录 {2} 部，失败 {3} 部（缓存命中 {4} 部）",
+                    batches.Count, stats.MatchedCount, stats.NotFoundCount, stats.ErrorCount, stats.CachedCount));
+                if (!string.IsNullOrEmpty(firstApiErr))
+                    sbApi.AppendLine("异常信息：" + firstApiErr);
+                stats.DiagnosticSummary = sbApi.ToString().Trim();
+                try { File.WriteAllText(Program.ProbeLogPath, stats.DiagnosticSummary, new UTF8Encoding(false)); } catch { }
+            }
+            return stats;
+        }
+    }
+
+    static class Translator
+    {
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        static extern int LCMapStringW(uint Locale, uint dwMapFlags, string lpSrcStr, int cchSrc, StringBuilder lpDestStr, int cchDest);
+
+        const uint LOCALE_ZH_CN = 0x0804;
+        const uint LCMAP_SIMPLIFIED_CHINESE = 0x02000000;
+
+        public static string ToSimplifiedChinese(string src)
+        {
+            if (string.IsNullOrEmpty(src)) return "";
+            try
+            {
+                int len = LCMapStringW(LOCALE_ZH_CN, LCMAP_SIMPLIFIED_CHINESE, src, src.Length, null, 0);
+                if (len <= 0) return src;
+                var sb = new StringBuilder(len);
+                int written = LCMapStringW(LOCALE_ZH_CN, LCMAP_SIMPLIFIED_CHINESE, src, src.Length, sb, len);
+                return written > 0 ? sb.ToString(0, written) : src;
+            }
+            catch
+            {
+                return src;
+            }
+        }
+
+        public static bool ContainsJapaneseKana(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if ((c >= '\u3040' && c <= '\u309F') || (c >= '\u30A0' && c <= '\u30FF') || (c >= '\uFF66' && c <= '\uFF9D'))
+                    return true;
+            }
+            return false;
+        }
+
+        public static bool ContainsCjk(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            for (int i = 0; i < s.Length; i++)
+            {
+                char c = s[i];
+                if (c >= '\u4E00' && c <= '\u9FFF') return true;
+            }
+            return false;
+        }
+
+        public static string TranslateToZhCn(string text, Action<string> log)
+        {
+            if (string.IsNullOrWhiteSpace(text)) return "";
+            string clean = Regex.Replace(text.Trim(), @"\r\n|\r", "\n");
+
+            // Already Chinese without Japanese kana -> instant native TC->SC conversion
+            if (!ContainsJapaneseKana(clean) && ContainsCjk(clean))
+                return ToSimplifiedChinese(clean);
+
+            var chunks = SplitChunks(clean, 850);
+            var outSb = new StringBuilder();
+            foreach (var chunk in chunks)
+            {
+                if (string.IsNullOrWhiteSpace(chunk)) continue;
+                string translated = TranslateChunkGoogle(chunk, log);
+                if (string.IsNullOrWhiteSpace(translated))
+                    translated = TranslateChunkMyMemory(chunk, log);
+                if (string.IsNullOrWhiteSpace(translated))
+                    translated = chunk;
+
+                if (outSb.Length > 0) outSb.Append("\n");
+                outSb.Append(ToSimplifiedChinese(translated.Trim()));
+            }
+            return outSb.ToString().Trim();
+        }
+
+        static List<string> SplitChunks(string text, int maxLen)
+        {
+            var list = new List<string>();
+            if (text.Length <= maxLen) { list.Add(text); return list; }
+            int pos = 0;
+            while (pos < text.Length)
+            {
+                int rem = text.Length - pos;
+                if (rem <= maxLen) { list.Add(text.Substring(pos)); break; }
+                int cut = text.LastIndexOfAny(new[] { '\n', '。', '！', '？', '.', '!', '?' }, pos + maxLen, Math.Min(maxLen, 300));
+                if (cut <= pos) cut = pos + maxLen;
+                else cut++;
+                list.Add(text.Substring(pos, cut - pos));
+                pos = cut;
+            }
+            return list;
+        }
+
+        static string TranslateChunkGoogle(string chunk, Action<string> log)
+        {
+            try
+            {
+                string url = "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=" + Uri.EscapeDataString(chunk);
+                string json = Fetcher.HttpGet(url, "", 5500);
+                if (string.IsNullOrWhiteSpace(json)) return null;
+                var js = new JavaScriptSerializer { MaxJsonLength = 4 * 1024 * 1024 };
+                var root = js.DeserializeObject(json) as object[];
+                if (root == null || root.Length == 0) return null;
+                var sentences = root[0] as object[];
+                if (sentences == null) return null;
+                var sb = new StringBuilder();
+                foreach (var segObj in sentences)
+                {
+                    var seg = segObj as object[];
+                    if (seg != null && seg.Length > 0 && seg[0] != null)
+                        sb.Append(Convert.ToString(seg[0]));
+                }
+                return sb.ToString();
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("Google 翻译失败: " + ex.Message);
+                return null;
+            }
+        }
+
+        static string TranslateChunkMyMemory(string chunk, Action<string> log)
+        {
+            try
+            {
+                string sub = chunk.Length > 420 ? chunk.Substring(0, 420) : chunk;
+                string url = "https://api.mymemory.translated.net/get?q=" + Uri.EscapeDataString(sub) + "&langpair=ja|zh-CN";
+                string json = Fetcher.HttpGet(url, "", 5500);
+                if (string.IsNullOrWhiteSpace(json)) return null;
+                var js = new JavaScriptSerializer();
+                var root = js.DeserializeObject(json) as Dictionary<string, object>;
+                if (root == null || !root.ContainsKey("responseData")) return null;
+                var rd = root["responseData"] as Dictionary<string, object>;
+                if (rd == null || !rd.ContainsKey("translatedText")) return null;
+                string txt = Convert.ToString(rd["translatedText"]);
+                if (string.IsNullOrWhiteSpace(txt) || txt.IndexOf("MYMEMORY WARNING", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return null;
+                return txt;
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("MyMemory 翻译失败: " + ex.Message);
+                return null;
+            }
+        }
+    }
+
+    static class VideoEnricher
+    {
+        static readonly Regex RxDmmIntroDiv = new Regex(@"<div\b[^>]*class=""[^""]*mg-b20\s+lh4[^""]*""[^>]*>([\s\S]*?)</div>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDmmIntroP = new Regex(@"<p\b[^>]*class=""[^""]*mg-b20[^""]*""[^>]*>([\s\S]*?)</p>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxMetaDesc = new Regex(@"<meta\b[^>]*name=""description""[^>]*content=""([^""]+)""", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDmmStudio = new Regex(@"メーカー[：:]\s*</td>\s*<td[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDmmDuration = new Regex(@"収録時間[：:]\s*</td>\s*<td[^>]*>([\s\S]*?)</td>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxBr = new Regex(@"<br\s*/?>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static void FetchDmmDetailInfo(string detailUrl, out string synopsisJp, out string studio, out string duration, Action<string> log)
+        {
+            synopsisJp = "";
+            studio = "";
+            duration = "";
+            if (string.IsNullOrWhiteSpace(detailUrl) || detailUrl.IndexOf("dmm.co.jp/mono/dvd/-/detail/", StringComparison.OrdinalIgnoreCase) < 0)
+                return;
+
+            try
+            {
+                string html = Fetcher.HttpGet(detailUrl, "age_check_done=1", 6000);
+                if (string.IsNullOrEmpty(html)) return;
+
+                var sm = RxDmmStudio.Match(html);
+                if (sm.Success) studio = Fetcher.CleanText(sm.Groups[1].Value);
+
+                var dm = RxDmmDuration.Match(html);
+                if (dm.Success) duration = Fetcher.CleanText(dm.Groups[1].Value);
+
+                string raw = "";
+                var divM = RxDmmIntroDiv.Match(html);
+                if (divM.Success)
+                {
+                    string inner = divM.Groups[1].Value;
+                    var pm = RxDmmIntroP.Match(inner);
+                    raw = pm.Success ? pm.Groups[1].Value : inner;
+                }
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    var mm = RxMetaDesc.Match(html);
+                    if (mm.Success) raw = mm.Groups[1].Value;
+                }
+
+                if (!string.IsNullOrWhiteSpace(raw))
+                {
+                    raw = Regex.Replace(raw, @"<p\b[^>]*class=""[^""]*caution[^""]*""[^>]*>[\s\S]*?</p>", "", RegexOptions.IgnoreCase);
+                    raw = RxBr.Replace(raw, "\n");
+                    raw = Regex.Replace(raw, @"<[^>]+>", " ");
+                    raw = WebUtility.HtmlDecode(raw);
+                    raw = Regex.Replace(raw, @"[ \t]+", " ");
+                    raw = Regex.Replace(raw, @"\n\s*\n+", "\n").Trim();
+                    raw = Regex.Replace(raw, @"^【FANZA\(ファンザ\)】[^\n。]*?DVD詳細ページ[。\s]*", "", RegexOptions.IgnoreCase).Trim();
+                    raw = Regex.Replace(raw, @"※\s*配信方法によって収録内容が異なる場合があります[。\s]*", "").Trim();
+                    if (raw.Length > 900) raw = raw.Substring(0, 900) + "...";
+                    synopsisJp = raw;
+                }
+            }
+            catch (Exception ex)
+            {
+                if (log != null) log("获取 DMM 影片简介失败: " + ex.Message);
+            }
+        }
+
+        // Fast batch title translator: translates up to 10 Japanese titles in ONE HTTP call (~0.5s total)
+        public static void BatchTranslateTitles(List<VideoItem> items, Action<string> log)
+        {
+            if (items == null || items.Count == 0) return;
+            var needApi = new List<VideoItem>();
+
+            foreach (var it in items)
+            {
+                if (!string.IsNullOrWhiteSpace(it.TitleZh)) continue;
+                var cache = VideoCacheStore.Get(it.Code);
+                if (cache != null && !string.IsNullOrWhiteSpace(cache.titleZh))
+                {
+                    it.TitleZh = cache.titleZh;
+                    continue;
+                }
+
+                // Prefer Jable Chinese title directly (0 network calls!)
+                if (!string.IsNullOrWhiteSpace(it.JableTitle)
+                    && it.JableTitle.Length >= 4
+                    && !Translator.ContainsJapaneseKana(it.JableTitle)
+                    && Translator.ContainsCjk(it.JableTitle))
+                {
+                    it.TitleZh = Translator.ToSimplifiedChinese(it.JableTitle);
+                    SaveTitleToCache(it);
+                    continue;
+                }
+
+                string src = !string.IsNullOrWhiteSpace(it.Title) ? it.Title : (it.JableTitle ?? "");
+                if (!string.IsNullOrWhiteSpace(src))
+                {
+                    if (!Translator.ContainsJapaneseKana(src) && Translator.ContainsCjk(src))
+                    {
+                        it.TitleZh = Translator.ToSimplifiedChinese(src);
+                        SaveTitleToCache(it);
+                    }
+                    else
+                    {
+                        needApi.Add(it);
+                    }
+                }
+            }
+
+            if (needApi.Count == 0)
+            {
+                VideoCacheStore.Save();
+                return;
+            }
+
+            // Batch 8 titles per request joined by newline (keeps URL compact & reliable)
+            var batches = new List<List<VideoItem>>();
+            const int batchSize = 8;
+            for (int i = 0; i < needApi.Count; i += batchSize)
+                batches.Add(needApi.Skip(i).Take(batchSize).ToList());
+
+            var sem = new SemaphoreSlim(4);
+            var tasks = batches.Select(batch => Task.Run(() =>
+            {
+                sem.Wait();
+                try
+                {
+                    var lines = batch.Select(x => Regex.Replace((!string.IsNullOrWhiteSpace(x.Title) ? x.Title : (x.JableTitle ?? "")), @"[\r\n]+", " ").Trim()).ToList();
+                    string joined = string.Join("\n", lines);
+                    string translated = Translator.TranslateToZhCn(joined, log);
+                    var outLines = string.IsNullOrWhiteSpace(translated)
+                        ? new string[0]
+                        : translated.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+
+                    if (outLines.Length == batch.Count)
+                    {
+                        for (int i = 0; i < batch.Count; i++)
+                        {
+                            if (!string.IsNullOrWhiteSpace(outLines[i]))
+                            {
+                                batch[i].TitleZh = outLines[i].Trim();
+                                SaveTitleToCache(batch[i]);
+                            }
+                        }
+                    }
+                    else
+                    {
+                        // Line-count mismatch fallback: translate individually
+                        for (int i = 0; i < batch.Count; i++)
+                        {
+                            string t = Translator.TranslateToZhCn(lines[i], log);
+                            if (!string.IsNullOrWhiteSpace(t))
+                            {
+                                batch[i].TitleZh = t;
+                                SaveTitleToCache(batch[i]);
+                            }
+                        }
+                    }
+                }
+                finally
+                {
+                    sem.Release();
+                }
+            })).ToArray();
+
+            Task.WaitAll(tasks);
+            VideoCacheStore.Save();
+        }
+
+        static void SaveTitleToCache(VideoItem item)
+        {
+            if (item == null || string.IsNullOrWhiteSpace(item.TitleZh)) return;
+            var cache = VideoCacheStore.Get(item.Code) ?? new VideoCacheEntry { code = item.Code };
+            cache.titleZh = item.TitleZh;
+            VideoCacheStore.Set(item.Code, cache);
+        }
+
+        public static void EnrichAndTranslateSingle(VideoItem item, bool forceRefresh, Action<string> log)
+        {
+            if (item == null) return;
+            var cache = VideoCacheStore.Get(item.Code) ?? new VideoCacheEntry { code = item.Code };
+
+            if (!forceRefresh && !string.IsNullOrWhiteSpace(cache.titleZh) && !string.IsNullOrWhiteSpace(cache.introZh))
+            {
+                item.TitleZh = cache.titleZh;
+                item.IntroZh = cache.introZh;
+                if (!string.IsNullOrWhiteSpace(cache.introJp)) item.IntroJp = cache.introJp;
+                if (!string.IsNullOrWhiteSpace(cache.studio)) item.Studio = cache.studio;
+                if (!string.IsNullOrWhiteSpace(cache.duration)) item.Duration = cache.duration;
+                return;
+            }
+
+            // 1. Fetch official Japanese synopsis & metadata from DMM detail page if needed
+            if (forceRefresh || string.IsNullOrWhiteSpace(item.IntroJp))
+            {
+                string syn, stu, dur;
+                FetchDmmDetailInfo(item.DetailUrl, out syn, out stu, out dur, log);
+                if (!string.IsNullOrWhiteSpace(syn)) item.IntroJp = syn;
+                if (!string.IsNullOrWhiteSpace(stu)) item.Studio = stu;
+                if (!string.IsNullOrWhiteSpace(dur)) item.Duration = dur;
+            }
+
+            // 2. Produce Simplified Chinese Title (prefer Jable's human-translated Chinese title if present & kana-free)
+            string titleZh = "";
+            if (!string.IsNullOrWhiteSpace(item.JableTitle)
+                && item.JableTitle.Length >= 4
+                && !Translator.ContainsJapaneseKana(item.JableTitle)
+                && Translator.ContainsCjk(item.JableTitle))
+            {
+                titleZh = Translator.ToSimplifiedChinese(item.JableTitle);
+            }
+            if (string.IsNullOrWhiteSpace(titleZh))
+            {
+                string srcTitle = !string.IsNullOrWhiteSpace(item.Title) ? item.Title : (item.JableTitle ?? "");
+                titleZh = Translator.TranslateToZhCn(srcTitle, log);
+            }
+            item.TitleZh = titleZh;
+
+            // 3. Produce Simplified Chinese Introduction
+            string introBody = "";
+            if (!string.IsNullOrWhiteSpace(item.IntroJp) && item.IntroJp.Length >= 12)
+            {
+                introBody = Translator.TranslateToZhCn(item.IntroJp, log);
+            }
+            else if (!string.IsNullOrWhiteSpace(item.JableSnippet) && item.JableSnippet.Length >= 10)
+            {
+                introBody = Translator.TranslateToZhCn(item.JableSnippet, log);
+            }
+
+            var metaParts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(item.Studio)) metaParts.Add("厂商：" + item.Studio);
+            if (!string.IsNullOrWhiteSpace(item.Duration)) metaParts.Add("时长：" + item.Duration);
+            if (item.HasChineseSub) metaParts.Add("版本：中文字幕");
+            string metaLine = metaParts.Count > 0 ? ("【" + string.Join(" ｜ ", metaParts) + "】") : "";
+
+            if (!string.IsNullOrWhiteSpace(introBody))
+                item.IntroZh = string.IsNullOrEmpty(metaLine) ? introBody : (metaLine + "\n" + introBody);
+            else if (!string.IsNullOrEmpty(metaLine))
+                item.IntroZh = metaLine + "\n" + (titleZh ?? "");
+            else
+                item.IntroZh = titleZh ?? "";
+
+            // 4. Persist to cache
+            cache.titleZh = item.TitleZh;
+            cache.introZh = item.IntroZh;
+            if (!string.IsNullOrWhiteSpace(item.IntroJp)) cache.introJp = item.IntroJp;
+            if (!string.IsNullOrWhiteSpace(item.Studio)) cache.studio = item.Studio;
+            if (!string.IsNullOrWhiteSpace(item.Duration)) cache.duration = item.Duration;
+            VideoCacheStore.Set(item.Code, cache);
+        }
+
+        public static void EnrichAndTranslateAll(List<VideoItem> items, bool onlyMatched, bool translateEnabled, Action<int, int, string> onProgress, Action<string> log)
+        {
+            if (items == null || items.Count == 0 || !translateEnabled) return;
+            var targets = onlyMatched ? items.Where(x => x.JableMatched).ToList() : items.ToList();
+            if (targets.Count == 0) return;
+
+            int total = targets.Count;
+            int done = 0;
+            var lockObj = new object();
+            var sem = new SemaphoreSlim(4);
+
+            var tasks = targets.Select(it => Task.Run(() =>
+            {
+                sem.Wait();
+                try
+                {
+                    EnrichAndTranslateSingle(it, false, log);
+                    lock (lockObj)
+                    {
+                        done++;
+                        if (onProgress != null) onProgress(done, total, it.Code);
+                    }
+                }
+                finally
+                {
+                    sem.Release();
+                }
+            })).ToArray();
+
+            Task.WaitAll(tasks);
+            VideoCacheStore.Save();
         }
     }
 
@@ -654,8 +2287,15 @@ namespace JableTop20Tracker
             md.AppendLine();
             foreach (var it in items.Take(30))
             {
-                md.AppendLine(string.Format("- **#{0} {1}** | `{2}` ({3} {4})", it.ActressRank, it.ActressName, it.Code, it.StatusTag, it.ReleaseDate));
-                md.AppendLine(string.Format("  {0}", it.Title));
+                string subTag = it.HasChineseSub ? " [中字]" : "";
+                md.AppendLine(string.Format("- **#{0} {1}** | `{2}`{3} ({4} {5})", it.ActressRank, it.ActressName, it.Code, subTag, it.StatusTag, it.ReleaseDate));
+                md.AppendLine(string.Format("  {0}", it.DisplayTitle));
+                string intro = (it.DisplayIntro ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
+                if (intro.Length > 0 && !string.Equals(intro, it.DisplayTitle, StringComparison.Ordinal))
+                {
+                    if (intro.Length > 120) intro = intro.Substring(0, 120) + "...";
+                    md.AppendLine(string.Format("  简介：{0}", intro));
+                }
                 md.AppendLine(string.Format("  Jable: {0}", it.JableUrl));
             }
             if (items.Count > 30)
@@ -715,6 +2355,7 @@ namespace JableTop20Tracker
     static class ReportGenerator
     {
         static string Esc(string s) { return WebUtility.HtmlEncode(s ?? ""); }
+        static string SafeHref(string url) { return Program.IsSafeHttpUrl(url) ? Esc(url) : "#"; }
 
         public static void GenerateHtml(List<VideoItem> items, int totalScanned, string path)
         {
@@ -723,21 +2364,23 @@ namespace JableTop20Tracker
             sb.AppendLine("<title>Jable Top 20 新片报告</title>");
             sb.AppendLine("<style>");
             sb.AppendLine("body{font-family:'Microsoft YaHei UI',system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:24px;}");
-            sb.AppendLine(".wrap{max-width:1100px;margin:0 auto;}");
+            sb.AppendLine(".wrap{max-width:1160px;margin:0 auto;}");
             sb.AppendLine("h1{margin:0 0 8px;font-size:24px;color:#f8fafc;}");
             sb.AppendLine(".meta{color:#94a3b8;margin-bottom:20px;font-size:14px;}");
-            sb.AppendLine(".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px;}");
+            sb.AppendLine(".grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(350px,1fr));gap:16px;}");
             sb.AppendLine(".card{background:#1e293b;border:1px solid #334155;border-radius:12px;overflow:hidden;display:flex;flex-direction:column;}");
             sb.AppendLine(".card-top{display:flex;gap:12px;padding:12px;}");
             sb.AppendLine(".cover{width:96px;height:132px;object-fit:cover;border-radius:6px;background:#0f172a;flex-shrink:0;}");
             sb.AppendLine(".info{flex:1;min-width:0;}");
-            sb.AppendLine(".badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:12px;font-weight:600;margin-right:6px;}");
-            sb.AppendLine(".b-new{background:#16a34a;color:#fff;} .b-old{background:#475569;color:#e2e8f0;} .b-res{background:#d97706;color:#fff;}");
+            sb.AppendLine(".badge{display:inline-block;padding:2px 8px;border-radius:999px;font-size:11px;font-weight:600;margin-right:5px;margin-bottom:4px;}");
+            sb.AppendLine(".b-new{background:#16a34a;color:#fff;} .b-old{background:#475569;color:#e2e8f0;} .b-res{background:#d97706;color:#fff;} .b-sub{background:#0284c7;color:#fff;} .b-jb{background:#7c3aed;color:#fff;}");
             sb.AppendLine(".code{font-family:Consolas,monospace;font-size:15px;font-weight:700;color:#38bdf8;}");
             sb.AppendLine(".actress{font-size:14px;color:#f472b6;font-weight:600;margin:4px 0;}");
-            sb.AppendLine(".title{font-size:13px;color:#cbd5e1;line-height:1.45;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;}");
-            sb.AppendLine(".date{font-size:12px;color:#94a3b8;margin-top:6px;}");
-            sb.AppendLine(".actions{display:flex;border-top:1px solid #334155;}");
+            sb.AppendLine(".title{font-size:13.5px;color:#f1f5f9;font-weight:600;line-height:1.45;margin-bottom:4px;}");
+            sb.AppendLine(".orig{font-size:11.5px;color:#64748b;line-height:1.35;margin-bottom:4px;}");
+            sb.AppendLine(".intro{font-size:12.5px;color:#cbd5e1;line-height:1.5;background:#0f172a;border-radius:6px;padding:8px 10px;margin:0 12px 12px;white-space:pre-line;max-height:110px;overflow-y:auto;}");
+            sb.AppendLine(".date{font-size:12px;color:#94a3b8;margin-top:4px;}");
+            sb.AppendLine(".actions{display:flex;border-top:1px solid #334155;margin-top:auto;}");
             sb.AppendLine(".actions a{flex:1;text-align:center;padding:9px;text-decoration:none;font-size:13px;font-weight:600;color:#38bdf8;}");
             sb.AppendLine(".actions a:hover{background:#334155;} .actions a+a{border-left:1px solid #334155;color:#94a3b8;}");
             sb.AppendLine("</style></head><body><div class='wrap'>");
@@ -750,17 +2393,26 @@ namespace JableTop20Tracker
                 string badgeCls = it.IsNew ? "b-new" : "b-old";
                 string badgeTxt = it.IsNew ? "未看新片" : "已看过";
                 sb.AppendLine("<div class='card'><div class='card-top'>");
-                if (!string.IsNullOrEmpty(it.CoverUrl))
-                    sb.AppendLine(string.Format("<img class='cover' src='{0}' loading='lazy' alt='{1}'>", Esc(it.CoverUrl), Esc(it.Code)));
+                if (Program.IsSafeHttpUrl(it.CoverUrl))
+                    sb.AppendLine(string.Format("<img class='cover' src='{0}' loading='lazy' alt='{1}'>", SafeHref(it.CoverUrl), Esc(it.Code)));
                 sb.AppendLine("<div class='info'>");
-                sb.AppendLine(string.Format("<div><span class='badge {0}'>{1}</span><span class='badge b-res'>{2}</span><span class='code'>{3}</span></div>",
-                    badgeCls, badgeTxt, Esc(it.StatusTag), Esc(it.Code)));
+                sb.Append("<div>");
+                sb.AppendFormat("<span class='badge {0}'>{1}</span>", badgeCls, badgeTxt);
+                if (it.JableMatched) sb.Append("<span class='badge b-jb'>Jable已收录</span>");
+                if (it.HasChineseSub) sb.Append("<span class='badge b-sub'>中文字幕</span>");
+                sb.AppendFormat("<span class='badge b-res'>{0}</span>", Esc(it.StatusTag));
+                sb.AppendFormat("<span class='code'>{0}</span></div>", Esc(it.Code));
+                sb.AppendLine();
                 sb.AppendLine(string.Format("<div class='actress'>#{0} {1}</div>", it.ActressRank, Esc(it.ActressName)));
-                sb.AppendLine(string.Format("<div class='title'>{0}</div>", Esc(it.Title)));
+                sb.AppendLine(string.Format("<div class='title'>{0}</div>", Esc(it.DisplayTitle)));
+                if (!string.IsNullOrWhiteSpace(it.Title) && !string.Equals(it.Title, it.DisplayTitle, StringComparison.Ordinal))
+                    sb.AppendLine(string.Format("<div class='orig'>原题：{0}</div>", Esc(it.Title)));
                 sb.AppendLine(string.Format("<div class='date'>发售/状态：{0} ｜ 来源：{1}</div>", Esc(it.ReleaseDate), Esc(it.Source)));
                 sb.AppendLine("</div></div>");
-                sb.AppendLine(string.Format("<div class='actions'><a href='{0}' target='_blank'>打开 Jable 观看</a><a href='{1}' target='_blank'>查看来源详情</a></div>",
-                    Esc(it.JableUrl), Esc(it.DetailUrl)));
+                if (!string.IsNullOrWhiteSpace(it.DisplayIntro) && !string.Equals(it.DisplayIntro, it.DisplayTitle, StringComparison.Ordinal))
+                    sb.AppendLine(string.Format("<div class='intro'>{0}</div>", Esc(it.DisplayIntro)));
+                sb.AppendLine(string.Format("<div class='actions'><a href='{0}' target='_blank' rel='noopener noreferrer'>▶ 打开 Jable 观看</a><a href='{1}' target='_blank' rel='noopener noreferrer'>查看来源详情</a></div>",
+                    SafeHref(it.JableUrl), SafeHref(it.DetailUrl)));
                 sb.AppendLine("</div>");
             }
             sb.AppendLine("</div></div></body></html>");
@@ -783,25 +2435,31 @@ namespace JableTop20Tracker
 
     public class MainForm : Form
     {
-        Button btnCheck, btnMarkSeen, btnPush, btnReport, btnEditList, btnSchedule;
-        CheckBox chkOnlyNew, chkUpcoming;
-        TextBox txtFilter;
+        Button btnCheck, btnMarkSeen, btnPush, btnEngine, btnReport, btnEditList, btnSchedule;
+        Button btnDetailPlay, btnToggleLang;
+        CheckBox chkOnlyNew, chkOnlyJable, chkUpcoming;
+        TextBox txtFilter, txtDetailIntro;
         ProgressBar progressBar;
-        Label lblStatus;
+        Label lblStatus, lblDetailHeader;
+        ToolTip statusTip;
         DataGridView grid;
 
         WatchlistData watchlist;
         PushConfig config;
         List<VideoItem> allItems = new List<VideoItem>();
         bool isRunning = false;
+        bool showOriginalJp = false;
+        int bgEnrichSeq = 0;
+        string lastProbeDiag = "";
+        readonly HashSet<string> loadingIntroCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         public MainForm()
         {
             AutoScaleMode = AutoScaleMode.None;
             Text = "Jable Top 20 女优新片推送助手（便携版）";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            Size = UiScale.Sz(1160, 740);
-            MinimumSize = UiScale.Sz(920, 560);
+            Size = UiScale.Sz(1220, 780);
+            MinimumSize = UiScale.Sz(960, 600);
             StartPosition = FormStartPosition.CenterScreen;
             Font = new Font("Microsoft YaHei UI", 10f);
             BackColor = Color.FromArgb(248, 250, 252);
@@ -836,6 +2494,9 @@ namespace JableTop20Tracker
             btnPush = MakeButton("微信推送配置/发送", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
             btnPush.Click += (s, e) => OpenPushDialog();
 
+            btnEngine = MakeButton("索引引擎/诊断", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
+            btnEngine.Click += async (s, e) => await OpenSearchEngineDialogAsync();
+
             btnReport = MakeButton("打开网页报告", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
             btnReport.Click += (s, e) => OpenHtmlReport();
 
@@ -845,7 +2506,7 @@ namespace JableTop20Tracker
             btnSchedule = MakeButton("本机每天20:00定时", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
             btnSchedule.Click += (s, e) => ToggleWindowsSchedule();
 
-            topPanel.Controls.AddRange(new Control[] { btnCheck, btnMarkSeen, btnPush, btnReport, btnEditList, btnSchedule });
+            topPanel.Controls.AddRange(new Control[] { btnCheck, btnMarkSeen, btnPush, btnEngine, btnReport, btnEditList, btnSchedule });
 
             var filterPanel = new FlowLayoutPanel
             {
@@ -857,19 +2518,34 @@ namespace JableTop20Tracker
                 WrapContents = true
             };
 
-            chkOnlyNew = new CheckBox { Text = "仅显示未看新片", Checked = true, AutoSize = true, Margin = UiScale.P(0, 5, 18, 4) };
-            chkOnlyNew.CheckedChanged += (s, e) => RefreshGrid();
+            chkOnlyNew = new CheckBox { Text = "仅显示未看新片", Checked = true, AutoSize = true, Margin = UiScale.P(0, 5, 16, 4) };
+            chkOnlyNew.CheckedChanged += async (s, e) =>
+            {
+                RefreshGrid();
+                if (!chkOnlyNew.Checked && chkOnlyJable.Checked && !isRunning)
+                {
+                    await VerifyPendingItemsAsync();
+                }
+            };
 
-            chkUpcoming = new CheckBox { Text = "包含即将发售(预约)", Checked = config.includeUpcoming, AutoSize = true, Margin = UiScale.P(0, 5, 22, 4) };
+            chkOnlyJable = new CheckBox { Text = "仅显示 Jable 已收录", Checked = config.onlyJableMatched, AutoSize = true, ForeColor = Color.FromArgb(37, 99, 235), Margin = UiScale.P(0, 5, 16, 4) };
+            chkOnlyJable.CheckedChanged += (s, e) =>
+            {
+                config.onlyJableMatched = chkOnlyJable.Checked;
+                Program.SaveConfig(config);
+                RefreshGrid();
+            };
+
+            chkUpcoming = new CheckBox { Text = "包含即将发售(预约)", Checked = config.includeUpcoming, AutoSize = true, Margin = UiScale.P(0, 5, 18, 4) };
             chkUpcoming.CheckedChanged += (s, e) => { config.includeUpcoming = chkUpcoming.Checked; Program.SaveConfig(config); };
 
             var lblSearch = new Label { Text = "筛选：", AutoSize = true, Margin = UiScale.P(0, 6, 4, 4) };
-            txtFilter = new TextBox { Width = UiScale.S(220), Margin = UiScale.P(0, 2, 16, 2) };
+            txtFilter = new TextBox { Width = UiScale.S(200), Margin = UiScale.P(0, 2, 14, 2) };
             txtFilter.TextChanged += (s, e) => RefreshGrid();
 
-            var lblTip = new Label { Text = "提示：双击任意行打开 Jable 观看；右键可复制番号或单独标记已看", AutoSize = true, ForeColor = Color.FromArgb(100, 116, 139), Margin = UiScale.P(4, 6, 0, 4) };
+            var lblTip = new Label { Text = "提示：点「▶ 播放」或双击行直达 Jable；下方查看中文影片简介", AutoSize = true, ForeColor = Color.FromArgb(100, 116, 139), Margin = UiScale.P(4, 6, 0, 4) };
 
-            filterPanel.Controls.AddRange(new Control[] { chkOnlyNew, chkUpcoming, lblSearch, txtFilter, lblTip });
+            filterPanel.Controls.AddRange(new Control[] { chkOnlyNew, chkOnlyJable, chkUpcoming, lblSearch, txtFilter, lblTip });
 
             grid = new DataGridView
             {
@@ -914,10 +2590,39 @@ namespace JableTop20Tracker
             grid.EnableHeadersVisualStyles = false;
 
             grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 12 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 18 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 13 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售/状态", FillWeight = 13 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Title", HeaderText = "影片标题", FillWeight = 44 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 15 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 11 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售/状态", FillWeight = 11 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Title", HeaderText = "影片标题（中文）", FillWeight = 42 });
+            grid.Columns.Add(new DataGridViewButtonColumn
+            {
+                Name = "PlayBtn",
+                HeaderText = "播放",
+                Text = "▶ 播放",
+                UseColumnTextForButtonValue = true,
+                FlatStyle = FlatStyle.Flat,
+                FillWeight = 9,
+                DefaultCellStyle = new DataGridViewCellStyle
+                {
+                    BackColor = Color.FromArgb(37, 99, 235),
+                    ForeColor = Color.White,
+                    SelectionBackColor = Color.FromArgb(29, 78, 216),
+                    SelectionForeColor = Color.White,
+                    Alignment = DataGridViewContentAlignment.MiddleCenter,
+                    Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                    Padding = UiScale.P(4, 4, 4, 4)
+                }
+            });
+
+            grid.CellContentClick += (s, e) =>
+            {
+                if (e.RowIndex < 0 || e.ColumnIndex < 0) return;
+                if (grid.Columns[e.ColumnIndex].Name == "PlayBtn")
+                {
+                    var it = grid.Rows[e.RowIndex].Tag as VideoItem;
+                    if (it != null) OpenUrl(it.JableUrl);
+                }
+            };
 
             grid.CellDoubleClick += (s, e) =>
             {
@@ -926,10 +2631,13 @@ namespace JableTop20Tracker
                 if (it != null) OpenUrl(it.JableUrl);
             };
 
+            grid.SelectionChanged += (s, e) => UpdateDetailPanel();
+
             var ctx = new ContextMenuStrip { Font = new Font("Microsoft YaHei UI", 9.5f) };
-            ctx.Items.Add("在浏览器打开 Jable 观看", null, (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); });
+            ctx.Items.Add("▶ 在浏览器打开 Jable 观看", null, (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); });
             ctx.Items.Add("打开 DMM / AV-Wiki 详情页", null, (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.DetailUrl); });
             ctx.Items.Add("复制番号", null, (s, e) => { var it = SelectedItem(); if (it != null) Clipboard.SetText(it.Code); });
+            ctx.Items.Add("复制 Jable 链接", null, (s, e) => { var it = SelectedItem(); if (it != null) Clipboard.SetText(it.JableUrl); });
             ctx.Items.Add("标记该番号为已看（加入去重）", null, (s, e) =>
             {
                 var it = SelectedItem();
@@ -943,18 +2651,315 @@ namespace JableTop20Tracker
                     UpdateStatus("已将 " + it.Code + " 加入已看去重列表。");
                 }
             });
+            ctx.Items.Add(new ToolStripSeparator());
+            ctx.Items.Add("重新核验 Jable 并重新翻译此影片", null, async (s, e) => await ReverifySelectedAsync());
+            ctx.Items.Add("清除「未收录」缓存并重新扫描", null, async (s, e) =>
+            {
+                if (isRunning) return;
+                VideoCacheStore.ClearNotFound();
+                await RunCheckAsync();
+            });
             grid.ContextMenuStrip = ctx;
 
+            // Detail Preview Panel (Chinese Title & Introduction + Play Button)
+            var detailPanel = new Panel
+            {
+                Dock = DockStyle.Bottom,
+                Height = UiScale.S(136),
+                BackColor = Color.FromArgb(248, 250, 252),
+                Padding = UiScale.P(14, 8, 14, 8)
+            };
+            var detailBorder = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Color.FromArgb(203, 213, 225) };
+
+            var detailHeader = new TableLayoutPanel
+            {
+                Dock = DockStyle.Top,
+                Height = UiScale.S(36),
+                ColumnCount = 2,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty
+            };
+            detailHeader.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            detailHeader.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+
+            lblDetailHeader = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                ForeColor = Color.FromArgb(15, 23, 42),
+                AutoEllipsis = true,
+                Text = "影片中文介绍（点击上方列表任意影片查看详情）"
+            };
+
+            var detailBtns = new FlowLayoutPanel { AutoSize = true, WrapContents = false, Margin = Padding.Empty };
+            btnToggleLang = MakeButton("查看日文原文", Color.White, Color.FromArgb(51, 65, 85));
+            btnToggleLang.MinimumSize = UiScale.Sz(0, 30);
+            btnToggleLang.Padding = UiScale.P(10, 3, 10, 3);
+            btnToggleLang.Margin = UiScale.P(6, 2, 6, 0);
+            btnToggleLang.Click += (s, e) =>
+            {
+                showOriginalJp = !showOriginalJp;
+                btnToggleLang.Text = showOriginalJp ? "切换中文译文" : "查看日文原文";
+                UpdateDetailPanel();
+            };
+
+            btnDetailPlay = MakeButton("▶ 浏览器打开 Jable 播放", Color.FromArgb(37, 99, 235), Color.White);
+            btnDetailPlay.MinimumSize = UiScale.Sz(0, 30);
+            btnDetailPlay.Padding = UiScale.P(12, 3, 12, 3);
+            btnDetailPlay.Margin = UiScale.P(0, 2, 0, 0);
+            btnDetailPlay.Enabled = false;
+            btnDetailPlay.Click += (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); };
+
+            detailBtns.Controls.Add(btnToggleLang);
+            detailBtns.Controls.Add(btnDetailPlay);
+            detailHeader.Controls.Add(lblDetailHeader, 0, 0);
+            detailHeader.Controls.Add(detailBtns, 1, 0);
+
+            txtDetailIntro = new TextBox
+            {
+                Dock = DockStyle.Fill,
+                Multiline = true,
+                ReadOnly = true,
+                ScrollBars = ScrollBars.Vertical,
+                BorderStyle = BorderStyle.FixedSingle,
+                BackColor = Color.White,
+                ForeColor = Color.FromArgb(51, 65, 85),
+                Font = new Font("Microsoft YaHei UI", 9.5f),
+                Text = "选中任意影片后，这里会显示翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。"
+            };
+
+            detailPanel.Controls.Add(txtDetailIntro);
+            detailPanel.Controls.Add(detailHeader);
+            detailPanel.Controls.Add(detailBorder);
+
             var bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = UiScale.S(46), BackColor = Color.White, Padding = UiScale.P(14, 9, 14, 9) };
-            progressBar = new ProgressBar { Dock = DockStyle.Right, Width = UiScale.S(220), Style = ProgressBarStyle.Continuous };
-            lblStatus = new Label { Dock = DockStyle.Fill, TextAlign = ContentAlignment.MiddleLeft, ForeColor = Color.FromArgb(51, 65, 85) };
+            progressBar = new ProgressBar { Dock = DockStyle.Right, Width = UiScale.S(180), Style = ProgressBarStyle.Continuous };
+            statusTip = new ToolTip { AutomaticDelay = 200, AutoPopDelay = 12000 };
+            lblStatus = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleLeft,
+                AutoEllipsis = true,
+                Cursor = Cursors.Hand,
+                ForeColor = Color.FromArgb(51, 65, 85)
+            };
+            lblStatus.Click += async (s, e) => await OpenSearchEngineDialogAsync();
             bottomPanel.Controls.Add(lblStatus);
             bottomPanel.Controls.Add(progressBar);
 
             Controls.Add(grid);
+            Controls.Add(detailPanel);
             Controls.Add(filterPanel);
             Controls.Add(topPanel);
             Controls.Add(bottomPanel);
+        }
+
+        void UpdateDetailPanel()
+        {
+            var it = SelectedItem();
+            if (it == null)
+            {
+                btnDetailPlay.Enabled = false;
+                lblDetailHeader.Text = "影片中文介绍（点击上方列表任意影片查看详情）";
+                txtDetailIntro.Text = "选中任意影片后，这里会显示翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。";
+                return;
+            }
+
+            btnDetailPlay.Enabled = true;
+            string matchLabel = it.JableMatched
+                ? (it.HasChineseSub ? "Jable已收录·中文字幕" : "Jable已收录")
+                : (it.JableMatchState == "error" ? "索引核验失败" : "Jable未收录");
+
+            if (showOriginalJp)
+            {
+                lblDetailHeader.Text = string.Format("[{0}] {1}  |  {2}  |  {3}", it.Code, it.Title ?? "", matchLabel, it.JableUrl);
+                var sb = new StringBuilder();
+                if (!string.IsNullOrWhiteSpace(it.Title)) sb.AppendLine("原题：" + it.Title);
+                if (!string.IsNullOrWhiteSpace(it.IntroJp)) sb.AppendLine("原文简介：\r\n" + it.IntroJp.Replace("\n", "\r\n"));
+                else if (!string.IsNullOrWhiteSpace(it.JableSnippet)) sb.AppendLine("索引摘要：\r\n" + it.JableSnippet.Replace("\n", "\r\n"));
+                else sb.AppendLine("暂无日文详细简介。");
+                txtDetailIntro.Text = sb.ToString().Trim();
+            }
+            else
+            {
+                lblDetailHeader.Text = string.Format("[{0}] {1}  |  {2}  |  {3}", it.Code, it.DisplayTitle, matchLabel, it.JableUrl);
+                if (!string.IsNullOrWhiteSpace(it.IntroZh))
+                {
+                    txtDetailIntro.Text = it.IntroZh.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                }
+                else if (config.translateToZh && !string.IsNullOrWhiteSpace(it.Code))
+                {
+                    string fallback = !string.IsNullOrWhiteSpace(it.JableSnippet) ? it.JableSnippet : it.DisplayTitle;
+                    txtDetailIntro.Text = "正在加载并翻译该影片中文简介...\r\n\r\n" + (fallback ?? "");
+                    TriggerOnDemandSynopsis(it);
+                }
+                else
+                {
+                    string intro = it.DisplayIntro;
+                    if (string.IsNullOrWhiteSpace(intro)) intro = it.DisplayTitle;
+                    txtDetailIntro.Text = (intro ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+                }
+            }
+        }
+
+        void TriggerOnDemandSynopsis(VideoItem it)
+        {
+            if (it == null || string.IsNullOrWhiteSpace(it.Code)) return;
+            lock (loadingIntroCodes)
+            {
+                if (!loadingIntroCodes.Add(it.Code)) return;
+            }
+            Task.Run(() =>
+            {
+                try
+                {
+                    VideoEnricher.EnrichAndTranslateSingle(it, false, null);
+                    VideoCacheStore.Save();
+                }
+                finally
+                {
+                    lock (loadingIntroCodes) loadingIntroCodes.Remove(it.Code);
+                }
+                if (IsDisposed || !IsHandleCreated) return;
+                BeginInvoke((Action)(() =>
+                {
+                    if (IsDisposed) return;
+                    UpdateRowDisplay(it);
+                    if (SelectedItem() == it) UpdateDetailPanel();
+                }));
+            });
+        }
+
+        void UpdateRowDisplay(VideoItem it)
+        {
+            if (it == null) return;
+            foreach (DataGridViewRow row in grid.Rows)
+            {
+                if (row.Tag == it)
+                {
+                    row.Cells["Title"].Value = it.DisplayTitle;
+                    break;
+                }
+            }
+        }
+
+        void StartBackgroundSynopsisWarmup(List<VideoItem> targets)
+        {
+            if (targets == null || targets.Count == 0 || !config.translateToZh) return;
+            int mySeq = ++bgEnrichSeq;
+            var pending = targets.Where(x => string.IsNullOrWhiteSpace(x.IntroZh)).Take(30).ToList();
+            if (pending.Count == 0) return;
+
+            Task.Run(() =>
+            {
+                var sem = new SemaphoreSlim(3);
+                var tasks = pending.Select(it => Task.Run(() =>
+                {
+                    if (bgEnrichSeq != mySeq || IsDisposed) return;
+                    sem.Wait();
+                    try
+                    {
+                        if (bgEnrichSeq != mySeq || IsDisposed) return;
+                        VideoEnricher.EnrichAndTranslateSingle(it, false, null);
+                        if (IsDisposed || !IsHandleCreated || bgEnrichSeq != mySeq) return;
+                        BeginInvoke((Action)(() =>
+                        {
+                            if (IsDisposed || bgEnrichSeq != mySeq) return;
+                            UpdateRowDisplay(it);
+                            if (SelectedItem() == it) UpdateDetailPanel();
+                        }));
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                })).ToArray();
+                Task.WaitAll(tasks);
+                VideoCacheStore.Save();
+            });
+        }
+
+        async Task VerifyPendingItemsAsync()
+        {
+            var pending = allItems.Where(x => x.JableMatchState == "pending").ToList();
+            if (pending.Count == 0 || isRunning) return;
+            isRunning = true;
+            btnCheck.Enabled = false;
+            progressBar.Minimum = 0;
+            progressBar.Maximum = 100;
+            progressBar.Value = 0;
+            UpdateStatus(string.Format("正在补充核验 {0} 部已看历史影片的 Jable 收录状态...", pending.Count));
+            try
+            {
+                var stats = await Task.Run(() => JableMatcher.VerifyAll(
+                    pending,
+                    config,
+                    watchlist,
+                    (done, total, label) =>
+                    {
+                        BeginInvoke((Action)(() =>
+                        {
+                            progressBar.Value = total > 0 ? Math.Min(90, (int)(done * 90.0 / total)) : 90;
+                            lblStatus.Text = string.Format("补充核验历史影片 {0}/{1}（{2}）", done, total, label);
+                        }));
+                    },
+                    null,
+                    false,
+                    () => { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => RefreshGrid())); }
+                ));
+                if (!string.IsNullOrWhiteSpace(stats.DiagnosticSummary)) lastProbeDiag = stats.DiagnosticSummary;
+                var newlyMatched = pending.Where(x => x.JableMatched).ToList();
+                if (newlyMatched.Count > 0 && config.translateToZh)
+                {
+                    await Task.Run(() => VideoEnricher.BatchTranslateTitles(newlyMatched, null));
+                }
+                progressBar.Value = 100;
+                RefreshGrid();
+                UpdateStatus(string.Format("历史影片补充核验完成（引擎：{0}）：命中 {1} 部，未收录 {2} 部。",
+                    stats.ActiveEngine ?? "无", stats.MatchedCount, stats.NotFoundCount));
+                StartBackgroundSynopsisWarmup(newlyMatched);
+            }
+            finally
+            {
+                isRunning = false;
+                btnCheck.Enabled = true;
+            }
+        }
+
+        async Task ReverifySelectedAsync()
+        {
+            if (isRunning) return;
+            var it = SelectedItem();
+            if (it == null) return;
+            isRunning = true;
+            btnCheck.Enabled = false;
+            UpdateStatus("正在重新核验 Jable 索引并翻译 " + it.Code + " ...");
+            try
+            {
+                await Task.Run(() =>
+                {
+                    JableMatcher.VerifySingle(it, config, watchlist, null);
+                    if (config.translateToZh)
+                    {
+                        VideoEnricher.EnrichAndTranslateSingle(it, true, null);
+                        VideoCacheStore.Save();
+                    }
+                });
+                RefreshGrid();
+                UpdateDetailPanel();
+                UpdateStatus(string.Format("已完成 {0} 的重新核验与中文翻译：{1}",
+                    it.Code, it.JableMatched ? ("已匹配 " + it.JableUrl) : "暂未在 Jable 公开索引中找到"));
+            }
+            catch (Exception ex)
+            {
+                UpdateStatus("重新核验出错：" + ex.Message);
+            }
+            finally
+            {
+                isRunning = false;
+                btnCheck.Enabled = true;
+            }
         }
 
         Button MakeButton(string text, Color bg, Color fg)
@@ -985,34 +2990,47 @@ namespace JableTop20Tracker
 
         void OpenUrl(string url)
         {
+            if (string.IsNullOrWhiteSpace(url)) return;
+            bool isLocalKnownFile = string.Equals(url, Program.ReportPath, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(url, Program.WatchlistPath, StringComparison.OrdinalIgnoreCase);
+            if (!isLocalKnownFile && !Program.IsSafeHttpUrl(url))
+            {
+                MessageBox.Show("出于安全限制，仅允许打开 http/https 链接。", "安全提示", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                return;
+            }
             try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }
             catch (Exception ex) { MessageBox.Show("无法打开链接：" + ex.Message); }
         }
 
         void UpdateStatus(string text)
         {
-            if (InvokeRequired) { BeginInvoke((Action)(() => lblStatus.Text = text)); return; }
+            if (InvokeRequired) { BeginInvoke((Action)(() => UpdateStatus(text))); return; }
             lblStatus.Text = text;
+            if (statusTip != null) statusTip.SetToolTip(lblStatus, text + "\n（点击状态栏可查看搜索引擎诊断详情）");
         }
 
         async Task RunCheckAsync()
         {
             if (isRunning) return;
             isRunning = true;
+            bgEnrichSeq++;
             btnCheck.Enabled = false;
             btnMarkSeen.Enabled = false;
             watchlist = Program.LoadWatchlist();
             config = Program.LoadConfig();
             config.includeUpcoming = chkUpcoming.Checked;
+            config.onlyJableMatched = chkOnlyJable.Checked;
 
+            var swTotal = Stopwatch.StartNew();
             progressBar.Minimum = 0;
-            progressBar.Maximum = Math.Max(1, watchlist.top20.Count);
+            progressBar.Maximum = 100;
             progressBar.Value = 0;
-            UpdateStatus(string.Format("正在并发检索 {0} 位女优新片（DMM 官方目录 + AV-Wiki）...", watchlist.top20.Count));
+            UpdateStatus(string.Format("第 1/3 步：正在高速并发检索 {0} 位女优近期作品（DMM + AV-Wiki）...", watchlist.top20.Count));
 
             var errs = new List<string>();
             try
             {
+                // Stage 1: Fetch catalog concurrently (0 -> 45%)
                 allItems = await Task.Run(() => Fetcher.FetchAll(
                     watchlist,
                     config,
@@ -1020,27 +3038,83 @@ namespace JableTop20Tracker
                     {
                         BeginInvoke((Action)(() =>
                         {
-                            progressBar.Value = Math.Min(done, progressBar.Maximum);
-                            lblStatus.Text = string.Format("扫描进度 {0}/{1}：已完成 {2}", done, total, name);
+                            int pct = total > 0 ? (int)(done * 45.0 / total) : 45;
+                            progressBar.Value = Math.Min(45, pct);
+                            lblStatus.Text = string.Format("第 1/3 步：扫描作品 {0}/{1}（已完成 {2}）", done, total, name);
                         }));
                     },
                     msg => { lock (errs) errs.Add(msg); }
                 ));
 
-                RefreshGrid();
-                int newCount = allItems.Count(x => x.IsNew);
-                btnMarkSeen.Enabled = newCount > 0;
+                // Apply any locally cached Jable matches & translations instantaneously (0ms)
+                JableMatcher.ApplyCachedDataToAll(allItems);
 
-                if (allItems.Count > 0)
+                // Stage 2: Verify ONLY unseen candidates when "仅显示未看新片" is checked (cuts work by ~75%!)
+                var verifyScope = chkOnlyNew.Checked ? allItems.Where(x => x.IsNew).ToList() : allItems;
+                var verifyStats = new JableVerifyStats();
+                if (verifyScope.Count > 0)
                 {
-                    var reportItems = newCount > 0 ? allItems.Where(x => x.IsNew).ToList() : allItems;
+                    UpdateStatus(string.Format("第 2/3 步：正在核验 {0} 部候选影片的 Jable 收录状态（共抓到 {1} 部，已跳过已看旧片）...", verifyScope.Count, allItems.Count));
+                    verifyStats = await Task.Run(() => JableMatcher.VerifyAll(
+                        verifyScope,
+                        config,
+                        watchlist,
+                        (done, total, label) =>
+                        {
+                            BeginInvoke((Action)(() =>
+                            {
+                                int pct = 45 + (total > 0 ? (int)(done * 40.0 / total) : 40);
+                                progressBar.Value = Math.Min(85, pct);
+                                lblStatus.Text = string.Format("第 2/3 步：核验 Jable 收录 {0}/{1}（{2}）", done, total, label);
+                            }));
+                        },
+                        msg => { lock (errs) errs.Add(msg); },
+                        false,
+                        () => { if (!IsDisposed && IsHandleCreated) BeginInvoke((Action)(() => RefreshGrid())); }
+                    ));
+                    if (!string.IsNullOrWhiteSpace(verifyStats.DiagnosticSummary))
+                        lastProbeDiag = verifyStats.DiagnosticSummary;
+                }
+
+                // Stage 3A: Fast batch title translation (~1s) so list is immediately readable in Chinese
+                var displayTargets = chkOnlyJable.Checked
+                    ? verifyScope.Where(x => x.JableMatched).ToList()
+                    : verifyScope;
+                if (displayTargets.Count > 0 && config.translateToZh)
+                {
+                    progressBar.Value = 90;
+                    UpdateStatus(string.Format("第 3/3 步：正在批量翻译 {0} 部影片中文标题...", displayTargets.Count));
+                    await Task.Run(() => VideoEnricher.BatchTranslateTitles(displayTargets, msg => { lock (errs) errs.Add(msg); }));
+                }
+
+                swTotal.Stop();
+                progressBar.Value = 100;
+                RefreshGrid();
+
+                var visibleNew = allItems.Where(x => x.IsNew && (!chkOnlyJable.Checked || x.JableMatched)).ToList();
+                btnMarkSeen.Enabled = visibleNew.Count > 0;
+
+                var reportSource = chkOnlyJable.Checked ? allItems.Where(x => x.JableMatched).ToList() : allItems;
+                if (reportSource.Count > 0)
+                {
+                    var reportItems = visibleNew.Count > 0 ? visibleNew : reportSource;
                     ReportGenerator.GenerateHtml(reportItems, allItems.Count, Program.ReportPath);
                 }
 
-                string msgDone = string.Format("扫描完成：共抓到 {0} 部近期作品，其中未看新片 {1} 部！", allItems.Count, newCount);
+                string msgDone = string.Format("完成（{0:0.0}秒，引擎：{1}）：扫描 {2} 部，核验新片 {3} 部 → Jable 已收录 {4} 部，过滤未收录 {5} 部",
+                    swTotal.Elapsed.TotalSeconds, verifyStats.ActiveEngine ?? "无", allItems.Count, verifyScope.Count, verifyStats.MatchedCount, verifyStats.NotFoundCount);
                 if (allItems.Count == 0 && errs.Count > 0)
-                    msgDone += "（网络连接受限，请确认本机已开启可访问 DMM 的系统代理）";
+                    msgDone = "未能抓到任何作品（请确认本机已开启可访问 DMM 的系统代理）";
+                else if (verifyStats.ProbeFailedAll && verifyStats.BingRedirectedToCn)
+                    msgDone = string.Format("抓到 {0} 部（{1:0.0}秒），检测到 Bing 被代理直连至国内版 cn.bing.com（屏蔽 jable.tv）— 点此处或「索引引擎/诊断」解决",
+                        allItems.Count, swTotal.Elapsed.TotalSeconds);
+                else if (verifyStats.ProbeFailedAll)
+                    msgDone = string.Format("抓到 {0} 部（{1:0.0}秒），公开搜索引擎均未返回 jable.tv 索引 — 点此处或「索引引擎/诊断」查看详情与配置 API",
+                        allItems.Count, swTotal.Elapsed.TotalSeconds);
                 UpdateStatus(msgDone);
+
+                // Stage 3B: Quietly warm up full DMM Chinese introductions in background without blocking user
+                StartBackgroundSynopsisWarmup(displayTargets);
             }
             catch (Exception ex)
             {
@@ -1054,6 +3128,118 @@ namespace JableTop20Tracker
             }
         }
 
+        async Task OpenSearchEngineDialogAsync()
+        {
+            bool triggerRescan = false;
+            using (var dlg = new Form())
+            {
+                dlg.AutoScaleMode = AutoScaleMode.None;
+                dlg.Text = "Jable 公开索引引擎设置与诊断";
+                dlg.Size = UiScale.Sz(680, 470);
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.FormBorderStyle = FormBorderStyle.FixedDialog;
+                dlg.MaximizeBox = false;
+                dlg.MinimizeBox = false;
+                dlg.Font = new Font("Microsoft YaHei UI", 9.5f);
+                dlg.BackColor = Color.White;
+                dlg.Padding = UiScale.P(16, 14, 16, 14);
+
+                var tbl = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 6 };
+                tbl.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+                tbl.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+                tbl.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+                tbl.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+
+                var lblProv = new Label { Text = "首选索引源：", AutoSize = true, Anchor = AnchorStyles.Left, Margin = UiScale.P(0, 8, 10, 8) };
+                var cbo = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = UiScale.P(0, 4, 0, 8) };
+                cbo.Items.AddRange(new object[]
+                {
+                    "自动免费索引 (Bing国际版 / DuckDuckGo Lite)",
+                    "Serper.dev Google 搜索 API（推荐，免费 2500 次，最准最快）",
+                    "Brave Search API（每月免费 2000 次，支持 safesearch=off）"
+                });
+                cbo.SelectedIndex = string.Equals(config.searchApiProvider, "serper", StringComparison.OrdinalIgnoreCase) ? 1
+                    : string.Equals(config.searchApiProvider, "brave", StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+
+                var lblKey = new Label { Text = "API Key（选填）：", AutoSize = true, Anchor = AnchorStyles.Left, Margin = UiScale.P(0, 8, 10, 8) };
+                var txtKey = new TextBox { Dock = DockStyle.Fill, Text = config.searchApiKey ?? "", Margin = UiScale.P(0, 4, 0, 8) };
+
+                var lblHelp = new Label
+                {
+                    AutoSize = true,
+                    ForeColor = Color.FromArgb(71, 85, 105),
+                    Margin = UiScale.P(0, 4, 0, 10),
+                    Text = "为什么免费引擎有时返回 0 条？\n" +
+                           "1) 代理规则模式常把 bing.com 直连到国内版 cn.bing.com（屏蔽 jable.tv）→ 把 bing.com 改为走代理或切全局即可；\n" +
+                           "2) 更省心的方案：去 serper.dev 或 api.search.brave.com 免费领一个 API Key 填在上方，1~2 秒精准匹配且永不误判。"
+                };
+
+                var lblDiagTitle = new Label
+                {
+                    Text = "最近一次引擎探测诊断日志（已保存至 last_probe.log）：",
+                    AutoSize = true,
+                    Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold),
+                    ForeColor = Color.FromArgb(15, 23, 42),
+                    Margin = UiScale.P(0, 4, 0, 4)
+                };
+
+                string diagContent = !string.IsNullOrWhiteSpace(lastProbeDiag)
+                    ? lastProbeDiag
+                    : (File.Exists(Program.ProbeLogPath) ? File.ReadAllText(Program.ProbeLogPath, Encoding.UTF8) : "尚未执行探测，点击「保存并立即核验」后将显示各引擎详细状态。");
+                var txtDiag = new TextBox
+                {
+                    Dock = DockStyle.Fill,
+                    Multiline = true,
+                    ReadOnly = true,
+                    ScrollBars = ScrollBars.Vertical,
+                    BackColor = Color.FromArgb(248, 250, 252),
+                    Font = new Font("Consolas", 9.5f),
+                    Text = diagContent.Replace("\r\n", "\n").Replace("\n", "\r\n"),
+                    Margin = UiScale.P(0, 0, 0, 10)
+                };
+
+                var btnRow = new FlowLayoutPanel { Dock = DockStyle.Fill, FlowDirection = FlowDirection.RightToLeft, AutoSize = true, WrapContents = false };
+                var btnSaveScan = MakeButton("保存并立即重新核验", Color.FromArgb(37, 99, 235), Color.White);
+                btnSaveScan.Click += (s, e) =>
+                {
+                    config.searchApiProvider = cbo.SelectedIndex == 1 ? "serper" : cbo.SelectedIndex == 2 ? "brave" : "auto";
+                    config.searchApiKey = (txtKey.Text ?? "").Trim();
+                    Program.SaveConfig(config);
+                    triggerRescan = true;
+                    dlg.Close();
+                };
+                var btnClose = MakeButton("关闭", Color.FromArgb(241, 245, 249), Color.FromArgb(51, 65, 85));
+                btnClose.Click += (s, e) => dlg.Close();
+                btnRow.Controls.Add(btnSaveScan);
+                btnRow.Controls.Add(btnClose);
+
+                tbl.Controls.Add(lblProv, 0, 0);
+                tbl.Controls.Add(cbo, 1, 0);
+                tbl.Controls.Add(lblKey, 0, 1);
+                tbl.Controls.Add(txtKey, 1, 1);
+                tbl.Controls.Add(lblHelp, 0, 2);
+                tbl.SetColumnSpan(lblHelp, 2);
+                tbl.Controls.Add(lblDiagTitle, 0, 3);
+                tbl.SetColumnSpan(lblDiagTitle, 2);
+                tbl.Controls.Add(txtDiag, 0, 4);
+                tbl.SetColumnSpan(txtDiag, 2);
+                tbl.Controls.Add(btnRow, 0, 5);
+                tbl.SetColumnSpan(btnRow, 2);
+
+                dlg.Controls.Add(tbl);
+                dlg.ShowDialog(this);
+            }
+
+            if (triggerRescan && !isRunning)
+            {
+                await RunCheckAsync();
+            }
+        }
+
         void RefreshGrid()
         {
             grid.Rows.Clear();
@@ -1061,10 +3247,13 @@ namespace JableTop20Tracker
             var filtered = allItems.Where(it =>
             {
                 if (chkOnlyNew.Checked && !it.IsNew) return false;
+                if (chkOnlyJable.Checked && !it.JableMatched) return false;
                 if (kw.Length > 0)
                 {
                     return (it.ActressName ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                         || (it.Code ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (it.DisplayTitle ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
+                        || (it.DisplayIntro ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
                         || (it.Title ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0;
                 }
                 return true;
@@ -1072,14 +3261,19 @@ namespace JableTop20Tracker
 
             foreach (var it in filtered)
             {
-                string tag = (it.IsNew ? "★新 " : "已看 ") + it.StatusTag;
-                int idx = grid.Rows.Add(tag, "#" + it.ActressRank + " " + it.ActressName, it.Code, it.ReleaseDate, it.Title);
+                string tag;
+                if (it.JableMatched)
+                    tag = (it.IsNew ? "★新 " : "已看 ") + (it.HasChineseSub ? "中字" : "可播");
+                else
+                    tag = (it.IsNew ? "未看 " : "已看 ") + (it.JableMatchState == "error" ? "待核" : "未收录");
+
+                int idx = grid.Rows.Add(tag, "#" + it.ActressRank + " " + it.ActressName, it.Code, it.ReleaseDate, it.DisplayTitle, "▶ 播放");
                 var row = grid.Rows[idx];
                 row.Height = UiScale.S(48);
                 row.Tag = it;
-                if (it.IsNew)
+                if (it.IsNew && it.JableMatched)
                 {
-                    row.Cells["NewTag"].Style.ForeColor = Color.FromArgb(22, 163, 74);
+                    row.Cells["NewTag"].Style.ForeColor = it.HasChineseSub ? Color.FromArgb(2, 132, 199) : Color.FromArgb(22, 163, 74);
                     row.Cells["NewTag"].Style.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
                     row.Cells["Code"].Style.ForeColor = Color.FromArgb(37, 99, 235);
                     row.Cells["Code"].Style.Font = new Font("Consolas", 10.5f, FontStyle.Bold);
@@ -1089,11 +3283,15 @@ namespace JableTop20Tracker
                     row.DefaultCellStyle.ForeColor = Color.FromArgb(100, 116, 139);
                 }
             }
+
+            if (grid.Rows.Count > 0)
+                grid.Rows[0].Selected = true;
+            UpdateDetailPanel();
         }
 
         void MarkAllNewAsSeen()
         {
-            var newItems = allItems.Where(x => x.IsNew).ToList();
+            var newItems = allItems.Where(x => x.IsNew && (!chkOnlyJable.Checked || x.JableMatched)).ToList();
             if (newItems.Count == 0) return;
             foreach (var it in newItems)
             {
@@ -1104,12 +3302,14 @@ namespace JableTop20Tracker
             Program.SaveWatchlist(watchlist);
             RefreshGrid();
             btnMarkSeen.Enabled = false;
-            UpdateStatus(string.Format("已将 {0} 部新片全部写入 watchlist.json 去重列表。", newItems.Count));
+            UpdateStatus(string.Format("已将 {0} 部 Jable 新片全部写入 watchlist.json 去重列表。", newItems.Count));
         }
 
         void OpenHtmlReport()
         {
-            var list = chkOnlyNew.Checked ? allItems.Where(x => x.IsNew).ToList() : allItems;
+            var baseList = chkOnlyJable.Checked ? allItems.Where(x => x.JableMatched).ToList() : allItems;
+            var list = chkOnlyNew.Checked ? baseList.Where(x => x.IsNew).ToList() : baseList;
+            if (list.Count == 0) list = baseList;
             if (list.Count > 0) ReportGenerator.GenerateHtml(list, allItems.Count, Program.ReportPath);
             if (File.Exists(Program.ReportPath))
                 OpenUrl(Program.ReportPath);
@@ -1168,9 +3368,10 @@ namespace JableTop20Tracker
                     config.channel = cbo.SelectedIndex == 1 ? "pushplus" : cbo.SelectedIndex == 2 ? "serverchan" : cbo.SelectedIndex == 3 ? "wecom" : "none";
                     config.tokenOrUrl = txtKey.Text.Trim();
                     Program.SaveConfig(config);
-                    var toSend = allItems.Where(x => x.IsNew).ToList();
-                    if (toSend.Count == 0) toSend = allItems.Take(5).ToList();
-                    if (toSend.Count == 0) { MessageBox.Show("请先点击「立即检查新片」再推送。", "提示"); return; }
+                    var pool = chkOnlyJable.Checked ? allItems.Where(x => x.JableMatched).ToList() : allItems;
+                    var toSend = pool.Where(x => x.IsNew).ToList();
+                    if (toSend.Count == 0) toSend = pool.Take(5).ToList();
+                    if (toSend.Count == 0) { MessageBox.Show("当前没有符合条件（Jable 已收录）的影片可推送。", "提示"); return; }
                     try
                     {
                         string res = Pusher.Push(config, toSend);

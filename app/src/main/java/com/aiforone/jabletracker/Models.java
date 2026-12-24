@@ -24,6 +24,7 @@ public class Models {
         public String actressJpName;
         public String code;
         public String title;
+        public String summary;
         public String statusTag; // "新作", "预约", "近期"
         public String releaseDate;
         public String source;
@@ -31,8 +32,42 @@ public class Models {
         public String coverUrl;
         public boolean isNew;
 
+        // Jable public search index verification fields
+        public boolean jableVerified;
+        public String jableUrl;
+        public String jableTitle;
+        public String jableSnippet;
+        public boolean jableHasChineseSub;
+
+        // Localized Simplified Chinese fields
+        public String translatedTitle;
+        public String translatedSummary;
+
         public String getJableUrl() {
+            if (jableUrl != null && !jableUrl.trim().isEmpty()) {
+                return jableUrl.trim();
+            }
             return "https://jable.tv/videos/" + (code != null ? code.toLowerCase(Locale.US) : "") + "/";
+        }
+
+        public String getDisplayTitle() {
+            if (translatedTitle != null && !translatedTitle.trim().isEmpty()) {
+                return translatedTitle.trim();
+            }
+            if (jableTitle != null && !jableTitle.trim().isEmpty()) {
+                return jableTitle.trim();
+            }
+            return title != null ? title.trim() : "";
+        }
+
+        public String getDisplaySummary() {
+            if (translatedSummary != null && !translatedSummary.trim().isEmpty()) {
+                return translatedSummary.trim();
+            }
+            if (summary != null && !summary.trim().isEmpty()) {
+                return summary.trim();
+            }
+            return jableSnippet != null ? jableSnippet.trim() : "";
         }
     }
 
@@ -40,6 +75,8 @@ public class Models {
         public String channel = "none"; // "none", "pushplus", "serverchan", "wecom"
         public String tokenOrUrl = "";
         public boolean includeUpcoming = true;
+        public boolean onlyJableIndexed = true;
+        public boolean autoTranslateChinese = true;
         public boolean dailyScheduleEnabled = false;
         public int maxPerActress = 8;
         public String preferredBrowserPkg = "";

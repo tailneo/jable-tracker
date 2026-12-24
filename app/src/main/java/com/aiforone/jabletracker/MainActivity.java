@@ -52,7 +52,7 @@ public class MainActivity extends AppCompatActivity {
     private VideoAdapter adapter;
 
     private TextInputEditText etFilter;
-    private Chip chipOnlyNew, chipUpcoming, chipRefresh, chipPush;
+    private Chip chipOnlyJable, chipOnlyNew, chipUpcoming, chipRefresh, chipPush;
     private ProgressBar progressBar;
     private TextView tvStatus;
     private SwipeRefreshLayout swipeRefresh;
@@ -115,6 +115,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         etFilter = findViewById(R.id.etFilter);
+        chipOnlyJable = findViewById(R.id.chipOnlyJable);
         chipOnlyNew = findViewById(R.id.chipOnlyNew);
         chipUpcoming = findViewById(R.id.chipUpcoming);
         chipRefresh = findViewById(R.id.chipRefresh);
@@ -123,7 +124,16 @@ public class MainActivity extends AppCompatActivity {
         tvStatus = findViewById(R.id.tvStatus);
         swipeRefresh = findViewById(R.id.swipeRefresh);
 
+        chipOnlyJable.setChecked(config.onlyJableIndexed);
         chipUpcoming.setChecked(config.includeUpcoming);
+        chipOnlyJable.setOnCheckedChangeListener((b, c) -> {
+            config.onlyJableIndexed = c;
+            WatchlistStore.saveConfig(this, config);
+            refreshFilteredList();
+            if (!c && !isRunning) {
+                localizeUnlocalizedItemsAsync();
+            }
+        });
         chipOnlyNew.setOnCheckedChangeListener((b, c) -> refreshFilteredList());
         chipUpcoming.setOnCheckedChangeListener((b, c) -> {
             config.includeUpcoming = c;
@@ -143,7 +153,10 @@ public class MainActivity extends AppCompatActivity {
         adapter = new VideoAdapter(new VideoAdapter.Listener() {
             @Override
             public void onWatchJable(Models.VideoItem item) {
-                openUrl(item.getJableUrl());
+                if (!item.jableVerified) {
+                    Toast.makeText(MainActivity.this, "该番号暂未在 Jable 索引中确认，尝试打开默认地址", Toast.LENGTH_SHORT).show();
+                }
+                BrowserLauncher.openInDefaultBrowser(MainActivity.this, item.getJableUrl());
             }
 
             @Override
@@ -202,6 +215,7 @@ public class MainActivity extends AppCompatActivity {
         watchlist = WatchlistStore.load(this);
         config = WatchlistStore.loadConfig(this);
         config.includeUpcoming = chipUpcoming.isChecked();
+        config.onlyJableIndexed = chipOnlyJable.isChecked();
 
         int total = Math.max(1, watchlist.actresses.size());
         progressBar.setVisibility(View.VISIBLE);
@@ -212,12 +226,20 @@ public class MainActivity extends AppCompatActivity {
 
         bgExec.execute(() -> {
             List<String> errs = new ArrayList<>();
-            List<Models.VideoItem> fetched = VideoFetcher.fetchAll(
+            List<Models.VideoItem> fetched = VideoFetcher.fetchAndEnrich(
+                    getApplicationContext(),
                     watchlist,
                     config,
-                    (done, tot, name) -> runOnUiThread(() -> {
+                    (stage, done, tot, detail) -> runOnUiThread(() -> {
+                        progressBar.setMax(Math.max(1, tot));
                         progressBar.setProgress(done);
-                        tvStatus.setText("扫描进度 " + done + "/" + tot + "：已完成 " + name);
+                        if ("fetch".equals(stage)) {
+                            tvStatus.setText("1/3 检索新片 " + done + "/" + tot + "：" + detail);
+                        } else if ("verify".equals(stage)) {
+                            tvStatus.setText("2/3 核验 Jable 收录 " + done + "/" + tot + "：" + detail);
+                        } else if ("localize".equals(stage)) {
+                            tvStatus.setText("3/3 自动中文化 " + done + "/" + tot + "：" + detail);
+                        }
                     }),
                     errs
             );
@@ -229,9 +251,23 @@ public class MainActivity extends AppCompatActivity {
                 allItems = fetched;
                 refreshFilteredList();
 
-                int newCount = 0;
-                for (Models.VideoItem it : allItems) if (it.isNew) newCount++;
-                String msg = "扫描完成：共抓到 " + allItems.size() + " 部近期作品，其中未看新片 " + newCount + " 部";
+                int jableCount = 0;
+                int jableNewCount = 0;
+                int totalNewCount = 0;
+                for (Models.VideoItem it : allItems) {
+                    if (it.isNew) totalNewCount++;
+                    if (it.jableVerified) {
+                        jableCount++;
+                        if (it.isNew) jableNewCount++;
+                    }
+                }
+                int unverifiedCount = allItems.size() - jableCount;
+                String msg = "扫描完成：Jable 已收录 " + jableCount + " 部（未看新片 " + jableNewCount + " 部）";
+                if (unverifiedCount > 0) {
+                    msg += chipOnlyJable.isChecked()
+                            ? "，已过滤未收录 " + unverifiedCount + " 部"
+                            : "，另有未收录 " + unverifiedCount + " 部（总未看 " + totalNewCount + " 部）";
+                }
                 if (allItems.isEmpty() && !errs.isEmpty()) {
                     msg += "（网络受限，请确认手机已开启可访问 DMM 的代理/VPN）";
                 }
@@ -240,16 +276,36 @@ public class MainActivity extends AppCompatActivity {
         });
     }
 
+    private void localizeUnlocalizedItemsAsync() {
+        List<Models.VideoItem> pending = new ArrayList<>();
+        for (Models.VideoItem it : allItems) {
+            if (it != null && (it.translatedTitle == null || it.translatedTitle.isEmpty())) {
+                pending.add(it);
+            }
+        }
+        if (pending.isEmpty()) return;
+        bgExec.execute(() -> {
+            TextLocalizer.localizeBatch(getApplicationContext(), pending, null);
+            runOnUiThread(this::refreshFilteredList);
+        });
+    }
+
     private void refreshFilteredList() {
         String kw = etFilter.getText() != null ? etFilter.getText().toString().trim().toLowerCase(Locale.US) : "";
+        boolean onlyJable = chipOnlyJable.isChecked();
         boolean onlyNew = chipOnlyNew.isChecked();
         List<Models.VideoItem> filtered = new ArrayList<>();
         for (Models.VideoItem it : allItems) {
+            if (onlyJable && !it.jableVerified) continue;
             if (onlyNew && !it.isNew) continue;
             if (!kw.isEmpty()) {
-                boolean match = (it.actressName != null && it.actressName.toLowerCase(Locale.US).contains(kw))
-                        || (it.code != null && it.code.toLowerCase(Locale.US).contains(kw))
-                        || (it.title != null && it.title.toLowerCase(Locale.US).contains(kw));
+                boolean match = containsIgnoreCase(it.actressName, kw)
+                        || containsIgnoreCase(it.code, kw)
+                        || containsIgnoreCase(it.title, kw)
+                        || containsIgnoreCase(it.translatedTitle, kw)
+                        || containsIgnoreCase(it.jableTitle, kw)
+                        || containsIgnoreCase(it.summary, kw)
+                        || containsIgnoreCase(it.translatedSummary, kw);
                 if (!match) continue;
             }
             filtered.add(it);
@@ -257,23 +313,29 @@ public class MainActivity extends AppCompatActivity {
         adapter.setItems(filtered);
     }
 
+    private static boolean containsIgnoreCase(String s, String kwLower) {
+        return s != null && !s.isEmpty() && s.toLowerCase(Locale.US).contains(kwLower);
+    }
+
     private void confirmMarkAllSeen() {
-        int newCount = 0;
-        for (Models.VideoItem it : allItems) if (it.isNew) newCount++;
-        if (newCount == 0) {
+        boolean onlyJable = chipOnlyJable.isChecked();
+        List<Models.VideoItem> targets = new ArrayList<>();
+        for (Models.VideoItem it : allItems) {
+            if (onlyJable && !it.jableVerified) continue;
+            if (it.isNew) targets.add(it);
+        }
+        if (targets.isEmpty()) {
             Toast.makeText(this, "当前没有待标记的新片", Toast.LENGTH_SHORT).show();
             return;
         }
-        int finalNew = newCount;
+        int finalNew = targets.size();
         new MaterialAlertDialogBuilder(this)
                 .setTitle("全部标记为已看？")
-                .setMessage("将把本次发现的 " + finalNew + " 部新片加入去重列表，下次刷新不再提示。")
+                .setMessage("将把当前列表中的 " + finalNew + " 部新片加入去重列表，下次刷新不再提示。")
                 .setPositiveButton("确定标记", (d, w) -> {
-                    for (Models.VideoItem it : allItems) {
-                        if (it.isNew) {
-                            watchlist.seenCodes.add(it.code.toUpperCase(Locale.US));
-                            it.isNew = false;
-                        }
+                    for (Models.VideoItem it : targets) {
+                        watchlist.seenCodes.add(it.code.toUpperCase(Locale.US));
+                        it.isNew = false;
                     }
                     WatchlistStore.save(this, watchlist);
                     refreshFilteredList();
@@ -349,10 +411,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void pushNow() {
+        boolean onlyJable = chipOnlyJable.isChecked();
         List<Models.VideoItem> toSend = new ArrayList<>();
-        for (Models.VideoItem it : allItems) if (it.isNew) toSend.add(it);
+        for (Models.VideoItem it : allItems) {
+            if (onlyJable && !it.jableVerified) continue;
+            if (it.isNew) toSend.add(it);
+        }
         if (toSend.isEmpty()) {
-            for (int i = 0; i < Math.min(5, allItems.size()); i++) toSend.add(allItems.get(i));
+            for (Models.VideoItem it : allItems) {
+                if (onlyJable && !it.jableVerified) continue;
+                toSend.add(it);
+                if (toSend.size() >= 5) break;
+            }
         }
         if (toSend.isEmpty()) {
             Toast.makeText(this, "请先刷新抓取新片后再推送", Toast.LENGTH_SHORT).show();

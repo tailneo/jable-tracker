@@ -1,5 +1,6 @@
 package com.aiforone.jabletracker;
 
+import android.content.Context;
 import android.text.Html;
 
 import java.net.URLEncoder;
@@ -30,6 +31,10 @@ public class VideoFetcher {
         void onProgress(int done, int total, String actressName);
     }
 
+    public interface StageProgressCallback {
+        void onStageProgress(String stage, int done, int total, String detail);
+    }
+
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(14, TimeUnit.SECONDS)
@@ -51,6 +56,7 @@ public class VideoFetcher {
     private static final Pattern RX_AVW_CODE = Pattern.compile("<i\\s+class=\"fa fa-circle-o\"[^>]*></i>\\s*([A-Z0-9-]{4,20})", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_AVW_DATA_SRC = Pattern.compile("data-src=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_AVW_READ_MORE = Pattern.compile("<div\\s+class=\"read-more\"[^>]*><a[^>]+href=\"([^\"]+)\"", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_AVW_EXCERPT = Pattern.compile("<div\\s+class=\"entry-content\"[^>]*>([\\s\\S]*?)</div>", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_HTML_TAG = Pattern.compile("<[^>]+>");
     private static final Pattern RX_CID_NORM = Pattern.compile("^(?:[a-z]_\\d+|tk|k\\d+|\\d+)?([a-z]{2,6})0*(\\d{3,4})(?:[a-z]{1,2})?$", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_VALID_CODE = Pattern.compile("^[A-Z]{2,6}-\\d{3,4}$");
@@ -185,6 +191,7 @@ public class VideoFetcher {
                 item.actressJpName = queryName;
                 item.code = code;
                 item.title = title;
+                item.summary = extractDmmSummary(sublink, actress);
                 item.statusTag = isReserve ? "预约" : (isNewBadge ? "新作" : "近期");
                 item.releaseDate = !relDate.isEmpty() ? relDate : (isNewBadge ? "最新发售" : "-");
                 item.source = "DMM";
@@ -238,12 +245,20 @@ public class VideoFetcher {
                 Matcher rmM = RX_AVW_READ_MORE.matcher(art);
                 if (rmM.find()) detail = rmM.group(1);
 
+                String excerpt = "";
+                Matcher exM = RX_AVW_EXCERPT.matcher(art);
+                if (exM.find()) {
+                    excerpt = cleanText(exM.group(1));
+                    if (excerpt.equals(title)) excerpt = "";
+                }
+
                 Models.VideoItem item = new Models.VideoItem();
                 item.actressRank = actress.rank;
                 item.actressName = actress.name;
                 item.actressJpName = queryName;
                 item.code = code;
                 item.title = title;
+                item.summary = excerpt;
                 item.statusTag = "新作";
                 item.releaseDate = "最新收录";
                 item.source = "AVWiki";
@@ -268,6 +283,74 @@ public class VideoFetcher {
             if (++count >= cfg.maxPerActress) break;
         }
         return res;
+    }
+
+    private static String extractDmmSummary(String sublink, Models.ActressInfo actress) {
+        if (sublink == null || sublink.trim().isEmpty()) return "";
+        String s = sublink.trim();
+        if (actress != null && actress.jpName != null && !actress.jpName.isEmpty()) {
+            if (s.equalsIgnoreCase(actress.jpName.trim())) return "";
+        }
+        return s.length() >= 4 ? s : "";
+    }
+
+    public static List<Models.VideoItem> fetchAndEnrich(
+            Context ctx,
+            WatchlistStore.WatchlistState wl,
+            Models.PushConfig cfg,
+            StageProgressCallback stageCb,
+            List<String> errorsOut
+    ) {
+        // Stage 1: Fetch candidates from DMM + AV-Wiki
+        List<Models.VideoItem> items = fetchAll(
+                wl,
+                cfg,
+                (done, total, name) -> {
+                    if (stageCb != null) stageCb.onStageProgress("fetch", done, total, name);
+                },
+                errorsOut
+        );
+        if (items.isEmpty()) return items;
+
+        // Stage 2: Verify Jable public search index (site:jable.tv/videos/) & resolve exact URL (-c, etc.)
+        JableIndexVerifier.verifyBatch(
+                ctx,
+                items,
+                (done, total, code) -> {
+                    if (stageCb != null) stageCb.onStageProgress("verify", done, total, code);
+                }
+        );
+
+        // Stage 3: Auto-localize titles & summaries to Simplified Chinese (Trad->Simp + JA->ZH with local cache)
+        if (cfg == null || cfg.autoTranslateChinese) {
+            List<Models.VideoItem> toLocalize = new ArrayList<>();
+            boolean onlyJable = (cfg == null || cfg.onlyJableIndexed);
+            for (Models.VideoItem it : items) {
+                if (!onlyJable || it.jableVerified) {
+                    toLocalize.add(it);
+                }
+            }
+            if (!toLocalize.isEmpty()) {
+                TextLocalizer.localizeBatch(
+                        ctx,
+                        toLocalize,
+                        (done, total, code) -> {
+                            if (stageCb != null) stageCb.onStageProgress("localize", done, total, code);
+                        }
+                );
+            }
+        }
+
+        // Sort: Jable verified first -> new first -> actress rank -> release date desc
+        Collections.sort(items, (a, b) -> {
+            if (a.jableVerified != b.jableVerified) return a.jableVerified ? -1 : 1;
+            if (a.isNew != b.isNew) return a.isNew ? -1 : 1;
+            if (a.actressRank != b.actressRank) return Integer.compare(a.actressRank, b.actressRank);
+            String da = a.releaseDate != null ? a.releaseDate : "";
+            String db = b.releaseDate != null ? b.releaseDate : "";
+            return db.compareTo(da);
+        });
+        return items;
     }
 
     public static List<Models.VideoItem> fetchAll(

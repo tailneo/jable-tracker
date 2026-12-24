@@ -55,9 +55,32 @@ public class BrowserLauncher {
     }
 
     /**
+     * Directly invoke Android's default browser via Intent.ACTION_VIEW without showing
+     * any intermediate in-app browser picker dialog.
+     */
+    public static void openInDefaultBrowser(Context ctx, String url) {
+        if (url == null || url.trim().isEmpty()) return;
+        String cleanUrl = url.trim();
+        try {
+            Intent intent = new Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl));
+            intent.addCategory(Intent.CATEGORY_BROWSABLE);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(intent);
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Intent.ACTION_VIEW, Uri.parse(cleanUrl));
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(fallback);
+            } catch (Exception ex) {
+                Toast.makeText(ctx, "未找到可用的浏览器：" + ex.getMessage(), Toast.LENGTH_LONG).show();
+            }
+        }
+    }
+
+    /**
      * Open a URL in an external browser app (never embedded inside this app).
      * If a remembered browser is configured and still installed, launch it directly;
-     * otherwise show an interactive picker of all browsers installed on the phone.
+     * otherwise directly invoke the phone's default browser via Intent.ACTION_VIEW.
      */
     public static void openUrl(Context ctx, String url, Models.PushConfig config) {
         if (url == null || url.trim().isEmpty()) return;
@@ -69,13 +92,13 @@ public class BrowserLauncher {
             if (launchExternalBrowser(ctx, cleanUrl, prefPkg, prefAct)) {
                 return;
             }
-            // Remembered browser was uninstalled or unavailable; clear it and ask again.
+            // Remembered browser was uninstalled or unavailable; clear it and fall back to default browser.
             config.preferredBrowserPkg = "";
             config.preferredBrowserActivity = "";
             WatchlistStore.saveConfig(ctx, config);
         }
 
-        showBrowserPickerDialog(ctx, cleanUrl, config, false);
+        openInDefaultBrowser(ctx, cleanUrl);
     }
 
     /**
@@ -84,7 +107,7 @@ public class BrowserLauncher {
     public static void showBrowserPreferenceDialog(Context ctx, Models.PushConfig config) {
         List<BrowserEntry> browsers = queryInstalledBrowsers(ctx);
         List<String> labels = new ArrayList<>();
-        labels.add("每次跳转时弹窗选择浏览器（推荐）");
+        labels.add("跟随手机默认浏览器直接打开（推荐）");
         int checkedIndex = 0;
         String savedPkg = (config != null && config.preferredBrowserPkg != null) ? config.preferredBrowserPkg.trim() : "";
 
@@ -106,7 +129,7 @@ public class BrowserLauncher {
                         config.preferredBrowserPkg = "";
                         config.preferredBrowserActivity = "";
                         WatchlistStore.saveConfig(ctx, config);
-                        Toast.makeText(ctx, "已设为：每次跳转弹窗选择浏览器", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(ctx, "已设为：跟随手机默认浏览器直接打开", Toast.LENGTH_SHORT).show();
                     } else {
                         BrowserEntry picked = browsers.get(selected[0] - 1);
                         config.preferredBrowserPkg = picked.packageName;

@@ -38,9 +38,10 @@ public class DailyCheckWorker extends Worker {
         try {
             WatchlistStore.WatchlistState wl = WatchlistStore.load(ctx);
             Models.PushConfig cfg = WatchlistStore.loadConfig(ctx);
-            List<Models.VideoItem> all = VideoFetcher.fetchAll(wl, cfg, null, null);
+            List<Models.VideoItem> all = VideoFetcher.fetchAndEnrich(ctx, wl, cfg, null, null);
             List<Models.VideoItem> fresh = new ArrayList<>();
             for (Models.VideoItem it : all) {
+                if (cfg.onlyJableIndexed && !it.jableVerified) continue;
                 if (it.isNew) fresh.add(it);
             }
             if (!fresh.isEmpty()) {

@@ -39,7 +39,11 @@ public class WeChatPusher {
             md.append("- **#").append(it.actressRank).append(" ").append(it.actressName)
                     .append("** | `").append(it.code).append("` (").append(it.statusTag)
                     .append(" ").append(it.releaseDate).append(")\n");
-            md.append("  ").append(it.title).append("\n");
+            md.append("  ").append(it.getDisplayTitle()).append("\n");
+            String summary = it.getDisplaySummary();
+            if (!summary.isEmpty()) {
+                md.append("  简介：").append(summary).append("\n");
+            }
             md.append("  Jable: ").append(it.getJableUrl()).append("\n");
         }
         if (items.size() > limit) {

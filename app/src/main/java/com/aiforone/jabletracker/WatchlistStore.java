@@ -137,6 +137,8 @@ public class WatchlistStore {
         cfg.channel = sp.getString("channel", "none");
         cfg.tokenOrUrl = sp.getString("tokenOrUrl", "");
         cfg.includeUpcoming = sp.getBoolean("includeUpcoming", true);
+        cfg.onlyJableIndexed = sp.getBoolean("onlyJableIndexed", true);
+        cfg.autoTranslateChinese = sp.getBoolean("autoTranslateChinese", true);
         cfg.dailyScheduleEnabled = sp.getBoolean("dailyScheduleEnabled", false);
         cfg.maxPerActress = sp.getInt("maxPerActress", 8);
         cfg.preferredBrowserPkg = sp.getString("preferredBrowserPkg", "");
@@ -154,6 +156,8 @@ public class WatchlistStore {
                 .putString("channel", cfg.channel)
                 .putString("tokenOrUrl", cfg.tokenOrUrl)
                 .putBoolean("includeUpcoming", cfg.includeUpcoming)
+                .putBoolean("onlyJableIndexed", cfg.onlyJableIndexed)
+                .putBoolean("autoTranslateChinese", cfg.autoTranslateChinese)
                 .putBoolean("dailyScheduleEnabled", cfg.dailyScheduleEnabled)
                 .putInt("maxPerActress", cfg.maxPerActress)
                 .putString("preferredBrowserPkg", cfg.preferredBrowserPkg != null ? cfg.preferredBrowserPkg : "")

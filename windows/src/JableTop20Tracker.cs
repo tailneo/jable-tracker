@@ -13,6 +13,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
+using Microsoft.Win32;
 
 namespace JableTop20Tracker
 {
@@ -2909,6 +2910,78 @@ namespace JableTop20Tracker
         }
     }
 
+    static class AppTheme
+    {
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int attrValue, int attrSize);
+
+        const int DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1 = 19;
+        const int DWMWA_USE_IMMERSIVE_DARK_MODE = 20;
+
+        public static bool IsDark { get; private set; }
+
+        public static Color WindowBg { get { return IsDark ? Color.FromArgb(15, 23, 42) : Color.FromArgb(248, 250, 252); } }
+        public static Color SurfaceBg { get { return IsDark ? Color.FromArgb(30, 41, 59) : Color.White; } }
+        public static Color SubPanelBg { get { return IsDark ? Color.FromArgb(22, 32, 50) : Color.FromArgb(241, 245, 249); } }
+        public static Color AltRowBg { get { return IsDark ? Color.FromArgb(24, 34, 52) : Color.FromArgb(248, 250, 252); } }
+        public static Color InputBg { get { return IsDark ? Color.FromArgb(15, 23, 42) : Color.White; } }
+        public static Color CoverBg { get { return IsDark ? Color.FromArgb(2, 6, 23) : Color.FromArgb(15, 23, 42); } }
+        public static Color TextPrimary { get { return IsDark ? Color.FromArgb(248, 250, 252) : Color.FromArgb(15, 23, 42); } }
+        public static Color TextBody { get { return IsDark ? Color.FromArgb(226, 232, 240) : Color.FromArgb(51, 65, 85); } }
+        public static Color TextMuted { get { return IsDark ? Color.FromArgb(148, 163, 184) : Color.FromArgb(100, 116, 139); } }
+        public static Color Border { get { return IsDark ? Color.FromArgb(51, 65, 85) : Color.FromArgb(203, 213, 225); } }
+        public static Color GridLine { get { return IsDark ? Color.FromArgb(51, 65, 85) : Color.FromArgb(226, 232, 240); } }
+        public static Color GridHeaderBg { get { return IsDark ? Color.FromArgb(11, 17, 32) : Color.FromArgb(30, 41, 59); } }
+        public static Color GridHeaderFg { get { return IsDark ? Color.FromArgb(226, 232, 240) : Color.White; } }
+        public static Color GridSelBg { get { return IsDark ? Color.FromArgb(30, 64, 175) : Color.FromArgb(219, 234, 254); } }
+        public static Color GridSelFg { get { return IsDark ? Color.White : Color.FromArgb(15, 23, 42); } }
+        public static Color BtnNeutralBg { get { return IsDark ? Color.FromArgb(51, 65, 85) : Color.FromArgb(241, 245, 249); } }
+        public static Color BtnNeutralFg { get { return IsDark ? Color.FromArgb(241, 245, 249) : Color.FromArgb(30, 41, 59); } }
+        public static Color BtnCardBg { get { return IsDark ? Color.FromArgb(30, 41, 59) : Color.White; } }
+        public static Color AccentPrimary { get { return IsDark ? Color.FromArgb(59, 130, 246) : Color.FromArgb(37, 99, 235); } }
+        public static Color AccentGreen { get { return Color.FromArgb(16, 185, 129); } }
+        public static Color BadgeSubFg { get { return IsDark ? Color.FromArgb(56, 189, 248) : Color.FromArgb(2, 132, 199); } }
+        public static Color BadgeNewFg { get { return IsDark ? Color.FromArgb(74, 222, 128) : Color.FromArgb(22, 163, 74); } }
+        public static Color CodeAccentFg { get { return IsDark ? Color.FromArgb(96, 165, 250) : Color.FromArgb(37, 99, 235); } }
+
+        static AppTheme()
+        {
+            Refresh();
+        }
+
+        public static bool Refresh()
+        {
+            bool dark = false;
+            try
+            {
+                using (var key = Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize"))
+                {
+                    if (key != null)
+                    {
+                        object val = key.GetValue("AppsUseLightTheme");
+                        if (val is int) dark = ((int)val) == 0;
+                    }
+                }
+            }
+            catch { }
+            bool changed = (dark != IsDark);
+            IsDark = dark;
+            return changed;
+        }
+
+        public static void ApplyTitleBar(Form form)
+        {
+            if (form == null || !form.IsHandleCreated) return;
+            try
+            {
+                int dark = IsDark ? 1 : 0;
+                if (DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE, ref dark, sizeof(int)) != 0)
+                    DwmSetWindowAttribute(form.Handle, DWMWA_USE_IMMERSIVE_DARK_MODE_BEFORE_20H1, ref dark, sizeof(int));
+            }
+            catch { }
+        }
+    }
+
     static class UiScale
     {
         public static float Factor { get; private set; }
@@ -2930,8 +3003,10 @@ namespace JableTop20Tracker
         CheckBox chkOnlyNew, chkOnlyJable, chkUpcoming;
         TextBox txtFilter, txtDetailIntro;
         ProgressBar progressBar;
-        Label lblStatus, lblDetailHeader, lblDetailMeta, lblCoverHint, lblModuleHint;
+        Label lblStatus, lblDetailHeader, lblDetailMeta, lblCoverHint, lblSearch;
         PictureBox picDetailCover;
+        Panel detailPanel, coverFrame, detailInfoHeader, bottomPanel;
+        FlowLayoutPanel topPanel, modulePanel, filterPanel, detailActionBar;
         SplitContainer mainSplit;
         ToolTip statusTip;
         DataGridView grid;
@@ -2957,98 +3032,126 @@ namespace JableTop20Tracker
             AutoScaleMode = AutoScaleMode.None;
             Text = "J助手";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            Size = UiScale.Sz(1220, 780);
-            MinimumSize = UiScale.Sz(960, 600);
+            Size = UiScale.Sz(1240, 790);
+            MinimumSize = UiScale.Sz(920, 580);
             StartPosition = FormStartPosition.CenterScreen;
-            Font = new Font("Microsoft YaHei UI", 10f);
-            BackColor = Color.FromArgb(248, 250, 252);
+            Font = new Font("Microsoft YaHei UI", 9.5f);
+            AppTheme.Refresh();
+            BackColor = AppTheme.WindowBg;
 
             watchlist = Program.LoadWatchlist();
             config = Program.LoadConfig();
 
             BuildUI();
+            ApplyTheme();
+            HandleCreated += (s, e) => AppTheme.ApplyTitleBar(this);
+            SystemEvents.UserPreferenceChanged += OnSystemPreferenceChanged;
+
             UpdateStatus(string.Format("就绪：已加载 {0} 位女优，已去重 {1} 个历史番号。正在自动启动检查...", watchlist.top20.Count, watchlist.seenVideoCodes.Count));
-            Shown += async (s, e) => await RunCheckAsync();
+            Shown += async (s, e) =>
+            {
+                AppTheme.ApplyTitleBar(this);
+                await RunCheckAsync();
+            };
+        }
+
+        void OnSystemPreferenceChanged(object sender, UserPreferenceChangedEventArgs e)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            if (AppTheme.Refresh())
+            {
+                try { BeginInvoke((Action)(() => ApplyTheme())); } catch { }
+            }
         }
 
         void BuildUI()
         {
-            var topPanel = new FlowLayoutPanel
+            topPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = UiScale.P(14, 12, 14, 10),
-                BackColor = Color.White,
+                Padding = UiScale.P(10, 7, 10, 5),
+                BackColor = AppTheme.SurfaceBg,
                 WrapContents = true
             };
 
-            btnCheck = MakeButton("立即检查新片", Color.FromArgb(37, 99, 235), Color.White);
+            btnCheck = MakeButton("立即检查新片", AppTheme.AccentPrimary, Color.White);
+            btnCheck.MinimumSize = UiScale.Sz(0, 32);
+            btnCheck.Padding = UiScale.P(12, 4, 12, 4);
             btnCheck.Click += async (s, e) => await RunCheckAsync();
 
-            btnMarkSeen = MakeButton("标记新片为已推送", Color.FromArgb(16, 185, 129), Color.White);
+            btnMarkSeen = MakeButton("标记新片为已推送", AppTheme.AccentGreen, Color.White);
+            btnMarkSeen.MinimumSize = UiScale.Sz(0, 32);
+            btnMarkSeen.Padding = UiScale.P(12, 4, 12, 4);
             btnMarkSeen.Enabled = false;
             btnMarkSeen.Click += (s, e) => MarkAllNewAsSeen();
 
-            btnPush = MakeButton("微信推送配置/发送", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
+            btnPush = MakeButton("微信推送配置/发送", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);
+            btnPush.MinimumSize = UiScale.Sz(0, 32);
+            btnPush.Padding = UiScale.P(10, 4, 10, 4);
             btnPush.Click += (s, e) => OpenPushDialog();
 
-            btnEngine = MakeButton("索引引擎/诊断", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
+            btnEngine = MakeButton("索引引擎/诊断", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);
+            btnEngine.MinimumSize = UiScale.Sz(0, 32);
+            btnEngine.Padding = UiScale.P(10, 4, 10, 4);
             btnEngine.Click += async (s, e) => await OpenSearchEngineDialogAsync();
 
-            btnReport = MakeButton("打开网页报告", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
+            btnReport = MakeButton("打开网页报告", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);
+            btnReport.MinimumSize = UiScale.Sz(0, 32);
+            btnReport.Padding = UiScale.P(10, 4, 10, 4);
             btnReport.Click += (s, e) => OpenHtmlReport();
 
-            btnEditList = MakeButton("自定义女优名单", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
+            btnEditList = MakeButton("自定义女优名单", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);
+            btnEditList.MinimumSize = UiScale.Sz(0, 32);
+            btnEditList.Padding = UiScale.P(10, 4, 10, 4);
             btnEditList.Click += async (s, e) => await OpenManageActressesDialogAsync();
 
-            btnSchedule = MakeButton("本机每天20:00定时", Color.FromArgb(241, 245, 249), Color.FromArgb(30, 41, 59));
+            btnSchedule = MakeButton("本机每天20:00定时", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);
+            btnSchedule.MinimumSize = UiScale.Sz(0, 32);
+            btnSchedule.Padding = UiScale.P(10, 4, 10, 4);
             btnSchedule.Click += (s, e) => ToggleWindowsSchedule();
 
             topPanel.Controls.AddRange(new Control[] { btnCheck, btnMarkSeen, btnPush, btnEngine, btnReport, btnEditList, btnSchedule });
 
-            var modulePanel = new FlowLayoutPanel
+            modulePanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = UiScale.P(14, 6, 14, 8),
-                BackColor = Color.FromArgb(248, 250, 252),
+                Padding = UiScale.P(6, 5, 6, 4),
+                BackColor = AppTheme.WindowBg,
                 WrapContents = true
             };
 
-            btnTabTop20 = MakeButton("★ 顶级施法材料", Color.FromArgb(37, 99, 235), Color.White);
-            btnTabTop20.MinimumSize = UiScale.Sz(0, 34);
-            btnTabTop20.Padding = UiScale.P(14, 4, 14, 4);
+            btnTabTop20 = MakeButton("★ 顶级施法材料", AppTheme.AccentPrimary, Color.White);
+            btnTabTop20.MinimumSize = UiScale.Sz(0, 30);
+            btnTabTop20.Padding = UiScale.P(10, 3, 10, 3);
+            btnTabTop20.Margin = UiScale.P(0, 0, 6, 2);
+            btnTabTop20.Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold);
             btnTabTop20.Click += async (s, e) => await SwitchModuleAsync(0);
 
-            btnTabRookies = MakeButton("✦ 强力新晋法师", Color.White, Color.FromArgb(51, 65, 85));
-            btnTabRookies.MinimumSize = UiScale.Sz(0, 34);
-            btnTabRookies.Padding = UiScale.P(14, 4, 14, 4);
+            btnTabRookies = MakeButton("✦ 强力新晋法师", AppTheme.BtnCardBg, AppTheme.TextBody);
+            btnTabRookies.MinimumSize = UiScale.Sz(0, 30);
+            btnTabRookies.Padding = UiScale.P(10, 3, 10, 3);
+            btnTabRookies.Margin = UiScale.P(0, 0, 0, 2);
+            btnTabRookies.Font = new Font("Microsoft YaHei UI", 9.2f, FontStyle.Bold);
             btnTabRookies.Click += async (s, e) => await SwitchModuleAsync(1);
 
-            lblModuleHint = new Label
-            {
-                AutoSize = true,
-                ForeColor = Color.FromArgb(100, 116, 139),
-                Font = new Font("Microsoft YaHei UI", 9.2f),
-                Margin = UiScale.P(8, 8, 0, 4),
-                Text = "当前模块：顶级施法材料（追踪自定义关注名单近期新作与预约）"
-            };
+            modulePanel.Controls.AddRange(new Control[] { btnTabTop20, btnTabRookies });
 
-            modulePanel.Controls.AddRange(new Control[] { btnTabTop20, btnTabRookies, lblModuleHint });
-
-            var filterPanel = new FlowLayoutPanel
+            filterPanel = new FlowLayoutPanel
             {
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = UiScale.P(10, 7, 10, 7),
-                BackColor = Color.FromArgb(241, 245, 249),
+                Padding = UiScale.P(6, 4, 6, 4),
+                BackColor = AppTheme.SubPanelBg,
                 WrapContents = true
             };
 
-            chkOnlyNew = new CheckBox { Text = "仅未看新片", Checked = true, AutoSize = true, Margin = UiScale.P(0, 4, 10, 2) };
+            var compactFont = new Font("Microsoft YaHei UI", 8.8f);
+            chkOnlyNew = new CheckBox { Text = "未看", Checked = true, AutoSize = true, Font = compactFont, Margin = UiScale.P(0, 3, 8, 2) };
             chkOnlyNew.CheckedChanged += async (s, e) =>
             {
                 RefreshGrid();
@@ -3058,7 +3161,7 @@ namespace JableTop20Tracker
                 }
             };
 
-            chkOnlyJable = new CheckBox { Text = "仅Jable已收录", Checked = config.onlyJableMatched, AutoSize = true, ForeColor = Color.FromArgb(37, 99, 235), Margin = UiScale.P(0, 4, 10, 2) };
+            chkOnlyJable = new CheckBox { Text = "已收录", Checked = config.onlyJableMatched, AutoSize = true, Font = compactFont, ForeColor = AppTheme.CodeAccentFg, Margin = UiScale.P(0, 3, 8, 2) };
             chkOnlyJable.CheckedChanged += (s, e) =>
             {
                 config.onlyJableMatched = chkOnlyJable.Checked;
@@ -3066,11 +3169,11 @@ namespace JableTop20Tracker
                 RefreshGrid();
             };
 
-            chkUpcoming = new CheckBox { Text = "含预约", Checked = config.includeUpcoming, AutoSize = true, Margin = UiScale.P(0, 4, 10, 2) };
+            chkUpcoming = new CheckBox { Text = "预约", Checked = config.includeUpcoming, AutoSize = true, Font = compactFont, Margin = UiScale.P(0, 3, 8, 2) };
             chkUpcoming.CheckedChanged += (s, e) => { config.includeUpcoming = chkUpcoming.Checked; Program.SaveConfig(config); };
 
-            var lblSearch = new Label { Text = "筛选：", AutoSize = true, Margin = UiScale.P(0, 5, 2, 2) };
-            txtFilter = new TextBox { Width = UiScale.S(110), Margin = UiScale.P(0, 2, 4, 2) };
+            lblSearch = new Label { Text = "筛选:", AutoSize = true, Font = compactFont, Margin = UiScale.P(0, 4, 2, 2) };
+            txtFilter = new TextBox { Width = UiScale.S(82), Font = compactFont, Margin = UiScale.P(0, 1, 0, 1) };
             txtFilter.TextChanged += (s, e) => RefreshGrid();
 
             filterPanel.Controls.AddRange(new Control[] { chkOnlyNew, chkOnlyJable, chkUpcoming, lblSearch, txtFilter });
@@ -3078,10 +3181,10 @@ namespace JableTop20Tracker
             grid = new DataGridView
             {
                 Dock = DockStyle.Fill,
-                BackgroundColor = Color.White,
+                BackgroundColor = AppTheme.SurfaceBg,
                 BorderStyle = BorderStyle.None,
                 CellBorderStyle = DataGridViewCellBorderStyle.SingleHorizontal,
-                GridColor = Color.FromArgb(226, 232, 240),
+                GridColor = AppTheme.GridLine,
                 AllowUserToAddRows = false,
                 AllowUserToDeleteRows = false,
                 ReadOnly = true,
@@ -3090,37 +3193,38 @@ namespace JableTop20Tracker
                 RowHeadersVisible = false,
                 AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill,
                 ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.DisableResizing,
-                ColumnHeadersHeight = UiScale.S(44),
+                ColumnHeadersHeight = UiScale.S(32),
                 AlternatingRowsDefaultCellStyle = new DataGridViewCellStyle
                 {
-                    BackColor = Color.FromArgb(248, 250, 252),
-                    Padding = UiScale.P(10, 8, 10, 8)
+                    BackColor = AppTheme.AltRowBg,
+                    Padding = UiScale.P(4, 3, 4, 3)
                 }
             };
-            grid.RowTemplate.Height = UiScale.S(48);
+            grid.RowTemplate.Height = UiScale.S(32);
             grid.DefaultCellStyle = new DataGridViewCellStyle
             {
-                Font = new Font("Microsoft YaHei UI", 10f),
-                ForeColor = Color.FromArgb(30, 41, 59),
-                SelectionBackColor = Color.FromArgb(219, 234, 254),
-                SelectionForeColor = Color.FromArgb(15, 23, 42),
-                Padding = UiScale.P(10, 8, 10, 8),
+                Font = new Font("Microsoft YaHei UI", 8.8f),
+                BackColor = AppTheme.SurfaceBg,
+                ForeColor = AppTheme.TextBody,
+                SelectionBackColor = AppTheme.GridSelBg,
+                SelectionForeColor = AppTheme.GridSelFg,
+                Padding = UiScale.P(4, 3, 4, 3),
                 Alignment = DataGridViewContentAlignment.MiddleLeft
             };
             grid.ColumnHeadersDefaultCellStyle = new DataGridViewCellStyle
             {
-                BackColor = Color.FromArgb(30, 41, 59),
-                ForeColor = Color.White,
-                Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold),
-                Padding = UiScale.P(10, 6, 10, 6),
+                BackColor = AppTheme.GridHeaderBg,
+                ForeColor = AppTheme.GridHeaderFg,
+                Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold),
+                Padding = UiScale.P(4, 3, 4, 3),
                 Alignment = DataGridViewContentAlignment.MiddleLeft
             };
             grid.EnableHeadersVisualStyles = false;
 
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 24 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 32 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 23 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售/状态", FillWeight = 21 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 22 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 33 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 26 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售", FillWeight = 19 });
 
             grid.CellDoubleClick += (s, e) =>
             {
@@ -3159,42 +3263,44 @@ namespace JableTop20Tracker
             });
             grid.ContextMenuStrip = ctx;
 
-            // Master-Detail Split Layout: Left = Compact 4-column list, Right = Spacious Cover + Chinese Intro + Play Button
+            // Master-Detail Split Layout: Left = Compact tabs+filters+4-col list, Right = Maximized Cover + Deduplicated Intro + Play
             mainSplit = new SplitContainer
             {
                 Dock = DockStyle.Fill,
                 Orientation = Orientation.Vertical,
-                BackColor = Color.FromArgb(226, 232, 240),
-                SplitterWidth = UiScale.S(5)
+                BackColor = AppTheme.GridLine,
+                SplitterWidth = UiScale.S(4)
             };
-            mainSplit.Panel1.BackColor = Color.White;
-            mainSplit.Panel2.BackColor = Color.FromArgb(248, 250, 252);
+            mainSplit.Panel1.BackColor = AppTheme.SurfaceBg;
+            mainSplit.Panel2.BackColor = AppTheme.WindowBg;
+            // Dock order inside Panel1: Fill first, then inner Top (filterPanel), then outer Top (modulePanel)
             mainSplit.Panel1.Controls.Add(grid);
             mainSplit.Panel1.Controls.Add(filterPanel);
+            mainSplit.Panel1.Controls.Add(modulePanel);
 
-            var detailPanel = new Panel
+            detailPanel = new Panel
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(248, 250, 252),
-                Padding = UiScale.P(12, 8, 12, 10)
+                BackColor = AppTheme.WindowBg,
+                Padding = UiScale.P(12, 8, 12, 8)
             };
 
-            var coverFrame = new Panel
+            coverFrame = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(360),
+                Height = UiScale.S(400),
                 Margin = Padding.Empty,
                 Padding = new Padding(1),
-                BackColor = Color.FromArgb(203, 213, 225)
+                BackColor = AppTheme.Border
             };
             detailPanel.Resize += (s, e) =>
             {
                 int availH = detailPanel.ClientSize.Height;
-                if (availH > UiScale.S(380))
+                if (availH > UiScale.S(360))
                 {
-                    int targetH = (int)(availH * 0.57);
-                    int minH = UiScale.S(250);
-                    int maxH = Math.Min(UiScale.S(520), availH - UiScale.S(220));
+                    int targetH = (int)(availH * 0.62);
+                    int minH = UiScale.S(260);
+                    int maxH = Math.Min(UiScale.S(580), availH - UiScale.S(200));
                     if (maxH >= minH)
                         coverFrame.Height = Math.Max(minH, Math.Min(maxH, targetH));
                 }
@@ -3202,7 +3308,7 @@ namespace JableTop20Tracker
             picDetailCover = new PictureBox
             {
                 Dock = DockStyle.Fill,
-                BackColor = Color.FromArgb(15, 23, 42),
+                BackColor = AppTheme.CoverBg,
                 SizeMode = PictureBoxSizeMode.Zoom,
                 Cursor = Cursors.Hand
             };
@@ -3211,7 +3317,7 @@ namespace JableTop20Tracker
                 Dock = DockStyle.Fill,
                 TextAlign = ContentAlignment.MiddleCenter,
                 BackColor = Color.Transparent,
-                ForeColor = Color.FromArgb(148, 163, 184),
+                ForeColor = AppTheme.TextMuted,
                 Font = new Font("Microsoft YaHei UI", 10f),
                 Text = "封面预览（选中左侧任意影片加载高清封面）"
             };
@@ -3219,59 +3325,59 @@ namespace JableTop20Tracker
             picDetailCover.Click += (s, e) => ShowCoverLightbox();
             coverFrame.Controls.Add(picDetailCover);
 
-            var detailInfoHeader = new Panel
+            detailInfoHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(68),
-                Padding = UiScale.P(0, 8, 0, 4),
+                Height = UiScale.S(62),
+                Padding = UiScale.P(0, 6, 0, 4),
                 BackColor = Color.Transparent
             };
 
             lblDetailHeader = new Label
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(38),
+                Height = UiScale.S(36),
                 TextAlign = ContentAlignment.TopLeft,
                 Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold),
-                ForeColor = Color.FromArgb(15, 23, 42),
+                ForeColor = AppTheme.TextPrimary,
                 AutoEllipsis = true,
-                Text = "影片中文介绍（点击左侧列表任意影片查看详情）"
+                Text = "点击左侧列表任意影片查看详情"
             };
 
             lblDetailMeta = new Label
             {
                 Dock = DockStyle.Bottom,
-                Height = UiScale.S(22),
+                Height = UiScale.S(20),
                 TextAlign = ContentAlignment.MiddleLeft,
-                Font = new Font("Microsoft YaHei UI", 9f),
-                ForeColor = Color.FromArgb(100, 116, 139),
+                Font = new Font("Microsoft YaHei UI", 8.8f),
+                ForeColor = AppTheme.TextMuted,
                 AutoEllipsis = true,
-                Text = "选中影片后显示番号、女优、发售日期与 Jable 收录状态"
+                Text = ""
             };
             detailInfoHeader.Controls.Add(lblDetailHeader);
             detailInfoHeader.Controls.Add(lblDetailMeta);
 
-            var detailActionBar = new FlowLayoutPanel
+            detailActionBar = new FlowLayoutPanel
             {
                 Dock = DockStyle.Bottom,
-                Height = UiScale.S(48),
-                Padding = UiScale.P(0, 8, 0, 0),
+                Height = UiScale.S(44),
+                Padding = UiScale.P(0, 6, 0, 0),
                 BackColor = Color.Transparent,
                 WrapContents = false
             };
 
-            btnDetailPlay = MakeButton("▶ 浏览器打开 Jable 播放", Color.FromArgb(37, 99, 235), Color.White);
-            btnDetailPlay.MinimumSize = UiScale.Sz(0, 36);
-            btnDetailPlay.Padding = UiScale.P(16, 5, 16, 5);
-            btnDetailPlay.Margin = UiScale.P(0, 0, 10, 0);
-            btnDetailPlay.Font = new Font("Microsoft YaHei UI", 9.8f, FontStyle.Bold);
+            btnDetailPlay = MakeButton("▶ 浏览器打开 Jable 播放", AppTheme.AccentPrimary, Color.White);
+            btnDetailPlay.MinimumSize = UiScale.Sz(0, 34);
+            btnDetailPlay.Padding = UiScale.P(16, 4, 16, 4);
+            btnDetailPlay.Margin = UiScale.P(0, 0, 8, 0);
+            btnDetailPlay.Font = new Font("Microsoft YaHei UI", 9.5f, FontStyle.Bold);
             btnDetailPlay.Enabled = false;
             btnDetailPlay.Click += (s, e) => { var it = SelectedItem(); if (it != null) OpenUrl(it.JableUrl); };
 
-            btnToggleLang = MakeButton("查看日文原文", Color.White, Color.FromArgb(51, 65, 85));
-            btnToggleLang.MinimumSize = UiScale.Sz(0, 36);
-            btnToggleLang.Padding = UiScale.P(12, 5, 12, 5);
-            btnToggleLang.Margin = UiScale.P(0, 0, 10, 0);
+            btnToggleLang = MakeButton("查看日文原文", AppTheme.BtnCardBg, AppTheme.TextBody);
+            btnToggleLang.MinimumSize = UiScale.Sz(0, 34);
+            btnToggleLang.Padding = UiScale.P(12, 4, 12, 4);
+            btnToggleLang.Margin = UiScale.P(0, 0, 8, 0);
             btnToggleLang.FlatAppearance.BorderSize = 1;
             btnToggleLang.Click += (s, e) =>
             {
@@ -3280,9 +3386,9 @@ namespace JableTop20Tracker
                 UpdateDetailPanel();
             };
 
-            btnDetailCopyCode = MakeButton("复制番号", Color.White, Color.FromArgb(51, 65, 85));
-            btnDetailCopyCode.MinimumSize = UiScale.Sz(0, 36);
-            btnDetailCopyCode.Padding = UiScale.P(12, 5, 12, 5);
+            btnDetailCopyCode = MakeButton("复制番号", AppTheme.BtnCardBg, AppTheme.TextBody);
+            btnDetailCopyCode.MinimumSize = UiScale.Sz(0, 34);
+            btnDetailCopyCode.Padding = UiScale.P(12, 4, 12, 4);
             btnDetailCopyCode.Margin = Padding.Empty;
             btnDetailCopyCode.FlatAppearance.BorderSize = 1;
             btnDetailCopyCode.Enabled = false;
@@ -3307,10 +3413,10 @@ namespace JableTop20Tracker
                 ReadOnly = true,
                 ScrollBars = ScrollBars.Vertical,
                 BorderStyle = BorderStyle.FixedSingle,
-                BackColor = Color.White,
-                ForeColor = Color.FromArgb(51, 65, 85),
-                Font = new Font("Microsoft YaHei UI", 9.8f),
-                Text = "选中左侧任意影片后，这里会展示高清封面图片、完整中文标题、翻译好的中文简介与一键播放按钮。"
+                BackColor = AppTheme.InputBg,
+                ForeColor = AppTheme.TextBody,
+                Font = new Font("Microsoft YaHei UI", 9.5f),
+                Text = "选中左侧任意影片后，这里会展示高清封面、中文简介与一键播放按钮。"
             };
 
             // Dock order inside detailPanel: Fill first, then Top/Bottom inner-to-outer
@@ -3320,8 +3426,8 @@ namespace JableTop20Tracker
             detailPanel.Controls.Add(detailActionBar);
             mainSplit.Panel2.Controls.Add(detailPanel);
 
-            var bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = UiScale.S(46), BackColor = Color.White, Padding = UiScale.P(14, 9, 14, 9) };
-            progressBar = new ProgressBar { Dock = DockStyle.Right, Width = UiScale.S(180), Style = ProgressBarStyle.Continuous };
+            bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = UiScale.S(38), BackColor = AppTheme.SurfaceBg, Padding = UiScale.P(12, 6, 12, 6) };
+            progressBar = new ProgressBar { Dock = DockStyle.Right, Width = UiScale.S(160), Style = ProgressBarStyle.Continuous };
             statusTip = new ToolTip { AutomaticDelay = 200, AutoPopDelay = 12000 };
             statusTip.SetToolTip(picDetailCover, "点击查看大图封面");
             lblStatus = new Label
@@ -3330,14 +3436,14 @@ namespace JableTop20Tracker
                 TextAlign = ContentAlignment.MiddleLeft,
                 AutoEllipsis = true,
                 Cursor = Cursors.Hand,
-                ForeColor = Color.FromArgb(51, 65, 85)
+                Font = new Font("Microsoft YaHei UI", 9f),
+                ForeColor = AppTheme.TextMuted
             };
             lblStatus.Click += async (s, e) => await OpenSearchEngineDialogAsync();
             bottomPanel.Controls.Add(lblStatus);
             bottomPanel.Controls.Add(progressBar);
 
             Controls.Add(mainSplit);
-            Controls.Add(modulePanel);
             Controls.Add(topPanel);
             Controls.Add(bottomPanel);
             UpdateModuleTabStyles();
@@ -3347,11 +3453,11 @@ namespace JableTop20Tracker
                 try
                 {
                     int w = mainSplit.Width;
-                    if (w > UiScale.S(700))
+                    if (w > UiScale.S(680))
                     {
-                        mainSplit.Panel1MinSize = UiScale.S(340);
-                        mainSplit.Panel2MinSize = UiScale.S(380);
-                        int target = (int)(w * 0.44);
+                        mainSplit.Panel1MinSize = UiScale.S(290);
+                        mainSplit.Panel2MinSize = UiScale.S(420);
+                        int target = (int)(w * 0.34);
                         int clamped = Math.Max(mainSplit.Panel1MinSize, Math.Min(w - mainSplit.Panel2MinSize - mainSplit.SplitterWidth, target));
                         mainSplit.SplitterDistance = clamped;
                     }
@@ -3360,24 +3466,95 @@ namespace JableTop20Tracker
             };
         }
 
+        void ApplyTheme()
+        {
+            BackColor = AppTheme.WindowBg;
+            ForeColor = AppTheme.TextPrimary;
+            if (topPanel != null) topPanel.BackColor = AppTheme.SurfaceBg;
+            if (modulePanel != null) modulePanel.BackColor = AppTheme.WindowBg;
+            if (filterPanel != null) filterPanel.BackColor = AppTheme.SubPanelBg;
+            if (bottomPanel != null) bottomPanel.BackColor = AppTheme.SurfaceBg;
+            if (mainSplit != null)
+            {
+                mainSplit.BackColor = AppTheme.GridLine;
+                mainSplit.Panel1.BackColor = AppTheme.SurfaceBg;
+                mainSplit.Panel2.BackColor = AppTheme.WindowBg;
+            }
+            if (detailPanel != null) detailPanel.BackColor = AppTheme.WindowBg;
+            if (coverFrame != null) coverFrame.BackColor = AppTheme.Border;
+            if (picDetailCover != null) picDetailCover.BackColor = AppTheme.CoverBg;
+            if (lblCoverHint != null) lblCoverHint.ForeColor = AppTheme.TextMuted;
+            if (lblDetailHeader != null) lblDetailHeader.ForeColor = AppTheme.TextPrimary;
+            if (lblDetailMeta != null) lblDetailMeta.ForeColor = AppTheme.TextMuted;
+            if (lblStatus != null) lblStatus.ForeColor = AppTheme.TextMuted;
+            if (lblSearch != null) lblSearch.ForeColor = AppTheme.TextBody;
+            if (chkOnlyNew != null) chkOnlyNew.ForeColor = AppTheme.TextBody;
+            if (chkOnlyJable != null) chkOnlyJable.ForeColor = AppTheme.CodeAccentFg;
+            if (chkUpcoming != null) chkUpcoming.ForeColor = AppTheme.TextBody;
+            if (txtFilter != null)
+            {
+                txtFilter.BackColor = AppTheme.InputBg;
+                txtFilter.ForeColor = AppTheme.TextPrimary;
+            }
+            if (txtDetailIntro != null)
+            {
+                txtDetailIntro.BackColor = AppTheme.InputBg;
+                txtDetailIntro.ForeColor = AppTheme.TextBody;
+            }
+
+            if (btnCheck != null) { btnCheck.BackColor = AppTheme.AccentPrimary; btnCheck.ForeColor = Color.White; }
+            if (btnMarkSeen != null) { btnMarkSeen.BackColor = AppTheme.AccentGreen; btnMarkSeen.ForeColor = Color.White; }
+            if (btnDetailPlay != null) { btnDetailPlay.BackColor = AppTheme.AccentPrimary; btnDetailPlay.ForeColor = Color.White; }
+
+            foreach (var b in new[] { btnPush, btnEngine, btnReport, btnEditList, btnSchedule })
+            {
+                if (b == null) continue;
+                b.BackColor = AppTheme.BtnNeutralBg;
+                b.ForeColor = AppTheme.BtnNeutralFg;
+                b.FlatAppearance.BorderColor = AppTheme.Border;
+                b.FlatAppearance.BorderSize = 1;
+            }
+            foreach (var b in new[] { btnToggleLang, btnDetailCopyCode })
+            {
+                if (b == null) continue;
+                b.BackColor = AppTheme.BtnCardBg;
+                b.ForeColor = AppTheme.TextBody;
+                b.FlatAppearance.BorderColor = AppTheme.Border;
+                b.FlatAppearance.BorderSize = 1;
+            }
+
+            if (grid != null)
+            {
+                grid.BackgroundColor = AppTheme.SurfaceBg;
+                grid.GridColor = AppTheme.GridLine;
+                grid.DefaultCellStyle.BackColor = AppTheme.SurfaceBg;
+                grid.DefaultCellStyle.ForeColor = AppTheme.TextBody;
+                grid.DefaultCellStyle.SelectionBackColor = AppTheme.GridSelBg;
+                grid.DefaultCellStyle.SelectionForeColor = AppTheme.GridSelFg;
+                grid.AlternatingRowsDefaultCellStyle.BackColor = AppTheme.AltRowBg;
+                grid.AlternatingRowsDefaultCellStyle.ForeColor = AppTheme.TextBody;
+                grid.ColumnHeadersDefaultCellStyle.BackColor = AppTheme.GridHeaderBg;
+                grid.ColumnHeadersDefaultCellStyle.ForeColor = AppTheme.GridHeaderFg;
+            }
+
+            UpdateModuleTabStyles();
+            AppTheme.ApplyTitleBar(this);
+            if (grid != null && grid.Rows.Count > 0) RefreshGrid();
+        }
+
         void UpdateModuleTabStyles()
         {
             if (btnTabTop20 == null || btnTabRookies == null) return;
             bool isRookie = activeModule == 1;
-            btnTabTop20.BackColor = isRookie ? Color.White : Color.FromArgb(37, 99, 235);
-            btnTabTop20.ForeColor = isRookie ? Color.FromArgb(51, 65, 85) : Color.White;
+            btnTabTop20.BackColor = isRookie ? AppTheme.BtnCardBg : AppTheme.AccentPrimary;
+            btnTabTop20.ForeColor = isRookie ? AppTheme.TextBody : Color.White;
+            btnTabTop20.FlatAppearance.BorderColor = AppTheme.Border;
             btnTabTop20.FlatAppearance.BorderSize = isRookie ? 1 : 0;
 
-            btnTabRookies.BackColor = isRookie ? Color.FromArgb(16, 185, 129) : Color.White;
-            btnTabRookies.ForeColor = isRookie ? Color.White : Color.FromArgb(51, 65, 85);
+            btnTabRookies.BackColor = isRookie ? AppTheme.AccentGreen : AppTheme.BtnCardBg;
+            btnTabRookies.ForeColor = isRookie ? Color.White : AppTheme.TextBody;
+            btnTabRookies.FlatAppearance.BorderColor = AppTheme.Border;
             btnTabRookies.FlatAppearance.BorderSize = isRookie ? 0 : 1;
-
-            if (lblModuleHint != null)
-            {
-                lblModuleHint.Text = isRookie
-                    ? "当前模块：强力新晋法师（收录近半年潜力新人与重点新秀，支持 Jable 核验、翻译、封面与推送）"
-                    : "当前模块：顶级施法材料（追踪自定义关注名单近期新作与预约）";
-            }
         }
 
         async Task SwitchModuleAsync(int moduleIdx)
@@ -3402,8 +3579,65 @@ namespace JableTop20Tracker
             else
             {
                 string modName = activeModule == 1 ? "强力新晋法师" : "顶级施法材料";
-                UpdateStatus(string.Format("已切换至「{0}」：当前已缓存 {1} 部作品（未看新片 {2} 部）。", modName, allItems.Count, visibleNew.Count));
+                UpdateStatus(string.Format("已切换至「{0}」：共 {1} 部（未看 {2} 部）。", modName, allItems.Count, visibleNew.Count));
             }
+        }
+
+        static string NormalizeForDedupe(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return "";
+            return Regex.Replace(s.ToLowerInvariant(), @"[\s\p{P}\p{S}【】「」『』《》·｜|]+", "");
+        }
+
+        static string CleanAndDedupeIntro(string rawIntro, string headerTitle, string code)
+        {
+            if (string.IsNullOrWhiteSpace(rawIntro)) return "";
+            string text = rawIntro.Replace("\r\n", "\n").Replace("\r", "\n").Trim();
+
+            // Remove redundant leading 【厂商：... ｜ 时长：... ｜ 版本：中文字幕】 line (already shown in metadata bar)
+            text = Regex.Replace(text, @"^【[^】\n]*(?:厂商|时长|版本)[：:][^】\n]*】\s*\n?", "", RegexOptions.IgnoreCase).Trim();
+
+            string normTitle = NormalizeForDedupe(headerTitle);
+            string normCode = NormalizeForDedupe(code);
+            var lines = text.Split(new[] { '\n' }, StringSplitOptions.RemoveEmptyEntries);
+            var kept = new List<string>();
+            var seenNorms = new HashSet<string>(StringComparer.Ordinal);
+            if (!string.IsNullOrEmpty(normTitle)) seenNorms.Add(normTitle);
+
+            foreach (var rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (string.IsNullOrEmpty(line)) continue;
+                string normLine = NormalizeForDedupe(line);
+                if (string.IsNullOrEmpty(normLine)) continue;
+
+                // Strip leading repeated code/title inside the same line
+                if (!string.IsNullOrEmpty(normCode) && normLine == normCode) continue;
+                if (!string.IsNullOrEmpty(normTitle) && normTitle.Length >= 8)
+                {
+                    if (normLine == normTitle) continue;
+                    // If line starts with the full title followed by more text, keep only the extra text
+                    if (normLine.StartsWith(normTitle) && line.Length > headerTitle.Length + 6)
+                    {
+                        int idx = line.IndexOf(headerTitle, StringComparison.OrdinalIgnoreCase);
+                        if (idx == 0)
+                        {
+                            line = line.Substring(headerTitle.Length).TrimStart(' ', '：', ':', '-', '—', '。', '！', '!', '，', ',').Trim();
+                            normLine = NormalizeForDedupe(line);
+                            if (string.IsNullOrEmpty(normLine)) continue;
+                        }
+                    }
+                    else if (normTitle.Contains(normLine) && normLine.Length >= 10)
+                    {
+                        continue;
+                    }
+                }
+
+                if (!seenNorms.Add(normLine)) continue;
+                kept.Add(line);
+            }
+
+            return string.Join("\r\n", kept).Trim();
         }
 
         void UpdateDetailPanel()
@@ -3414,54 +3648,61 @@ namespace JableTop20Tracker
             {
                 btnDetailPlay.Enabled = false;
                 if (btnDetailCopyCode != null) btnDetailCopyCode.Enabled = false;
-                lblDetailHeader.Text = "影片中文介绍（点击左侧列表任意影片查看详情）";
-                if (lblDetailMeta != null) lblDetailMeta.Text = "选中影片后显示番号、女优、发售日期与 Jable 收录状态";
-                txtDetailIntro.Text = "选中左侧任意影片后，这里会展示高清封面图片、完整中文标题、翻译好的中文简介与一键播放按钮。";
+                lblDetailHeader.Text = "点击左侧列表任意影片查看详情";
+                if (lblDetailMeta != null) lblDetailMeta.Text = "";
+                txtDetailIntro.Text = "选中左侧任意影片后，这里会展示高清封面、中文简介与一键播放按钮。";
                 return;
             }
 
             btnDetailPlay.Enabled = true;
             if (btnDetailCopyCode != null) btnDetailCopyCode.Enabled = true;
             string matchLabel = it.JableMatched
-                ? (it.HasChineseSub ? "Jable已收录·中文字幕" : "Jable已收录")
-                : (it.JableMatchState == "error" ? "索引核验失败" : "Jable未收录");
+                ? (it.HasChineseSub ? "Jable中字" : "Jable可播")
+                : (it.JableMatchState == "error" ? "待核验" : "未收录");
 
             if (lblDetailMeta != null)
             {
-                lblDetailMeta.Text = string.Format("[{0}] #{1} {2}  ·  {3}  ·  {4}",
-                    it.Code, it.ActressRank, it.ActressName, it.ReleaseDate, matchLabel);
+                var metaItems = new List<string>
+                {
+                    "[" + it.Code + "]",
+                    "#" + it.ActressRank + " " + it.ActressName,
+                    it.ReleaseDate,
+                    matchLabel
+                };
+                if (!string.IsNullOrWhiteSpace(it.Studio)) metaItems.Add(it.Studio);
+                if (!string.IsNullOrWhiteSpace(it.Duration)) metaItems.Add(it.Duration);
+                lblDetailMeta.Text = string.Join(" · ", metaItems.Where(x => !string.IsNullOrWhiteSpace(x)));
             }
 
             if (showOriginalJp)
             {
-                lblDetailHeader.Text = !string.IsNullOrWhiteSpace(it.Title) ? it.Title : (it.DisplayTitle ?? "");
-                var sb = new StringBuilder();
-                if (!string.IsNullOrWhiteSpace(it.Title)) sb.AppendLine("原题：" + it.Title);
-                if (!string.IsNullOrWhiteSpace(it.IntroJp)) sb.AppendLine("原文简介：\r\n" + it.IntroJp.Replace("\n", "\r\n"));
-                else if (!string.IsNullOrWhiteSpace(it.JableSnippet)) sb.AppendLine("索引摘要：\r\n" + it.JableSnippet.Replace("\n", "\r\n"));
-                else sb.AppendLine("暂无日文详细简介。");
-                sb.AppendLine();
-                sb.AppendLine("Jable 链接：" + it.JableUrl);
-                txtDetailIntro.Text = sb.ToString().Trim();
+                string jpTitle = !string.IsNullOrWhiteSpace(it.Title) ? it.Title : (it.DisplayTitle ?? "");
+                lblDetailHeader.Text = jpTitle;
+                string rawJp = !string.IsNullOrWhiteSpace(it.IntroJp) ? it.IntroJp : (it.JableSnippet ?? "");
+                string cleanedJp = CleanAndDedupeIntro(rawJp, jpTitle, it.Code);
+                txtDetailIntro.Text = !string.IsNullOrWhiteSpace(cleanedJp) ? cleanedJp : "暂无更多日文剧情简介。";
             }
             else
             {
-                lblDetailHeader.Text = !string.IsNullOrWhiteSpace(it.DisplayTitle) ? it.DisplayTitle : (it.Title ?? "");
+                string zhTitle = !string.IsNullOrWhiteSpace(it.DisplayTitle) ? it.DisplayTitle : (it.Title ?? "");
+                lblDetailHeader.Text = zhTitle;
                 if (!string.IsNullOrWhiteSpace(it.IntroZh))
                 {
-                    txtDetailIntro.Text = it.IntroZh.Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    string cleanedZh = CleanAndDedupeIntro(it.IntroZh, zhTitle, it.Code);
+                    txtDetailIntro.Text = !string.IsNullOrWhiteSpace(cleanedZh) ? cleanedZh : "暂无更多中文剧情简介。";
                 }
                 else if (config.translateToZh && !string.IsNullOrWhiteSpace(it.Code))
                 {
-                    string fallback = !string.IsNullOrWhiteSpace(it.JableSnippet) ? it.JableSnippet : it.DisplayTitle;
-                    txtDetailIntro.Text = "正在加载并翻译该影片中文简介...\r\n\r\n" + (fallback ?? "");
+                    string fallback = CleanAndDedupeIntro(it.JableSnippet, zhTitle, it.Code);
+                    txtDetailIntro.Text = string.IsNullOrWhiteSpace(fallback)
+                        ? "正在加载并翻译该影片中文简介..."
+                        : ("正在加载并翻译详细简介...\r\n\r\n" + fallback);
                     TriggerOnDemandSynopsis(it);
                 }
                 else
                 {
-                    string intro = it.DisplayIntro;
-                    if (string.IsNullOrWhiteSpace(intro)) intro = it.DisplayTitle;
-                    txtDetailIntro.Text = (intro ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
+                    string cleaned = CleanAndDedupeIntro(it.DisplayIntro, zhTitle, it.Code);
+                    txtDetailIntro.Text = !string.IsNullOrWhiteSpace(cleaned) ? cleaned : "暂无更多剧情简介。";
                 }
             }
         }
@@ -3604,6 +3845,7 @@ namespace JableTop20Tracker
 
         protected override void OnFormClosed(FormClosedEventArgs e)
         {
+            SystemEvents.UserPreferenceChanged -= OnSystemPreferenceChanged;
             if (picDetailCover != null && picDetailCover.Image != null)
             {
                 try { picDetailCover.Image.Dispose(); picDetailCover.Image = null; } catch { }
@@ -4095,24 +4337,28 @@ namespace JableTop20Tracker
             {
                 string tag;
                 if (it.JableMatched)
-                    tag = (it.IsNew ? "★新 " : "已看 ") + (it.HasChineseSub ? "中字" : "可播");
+                    tag = (it.IsNew ? "★" : "") + (it.HasChineseSub ? "中字" : "可播");
                 else
-                    tag = (it.IsNew ? "未看 " : "已看 ") + (it.JableMatchState == "error" ? "待核" : "未收录");
+                    tag = (it.IsNew ? "新" : "旧") + (it.JableMatchState == "error" ? "待核" : "无");
 
-                int idx = grid.Rows.Add(tag, "#" + it.ActressRank + " " + it.ActressName, it.Code, it.ReleaseDate);
+                string shortDate = it.ReleaseDate ?? "";
+                if (shortDate.Length == 10 && shortDate[4] == '/' && shortDate[7] == '/')
+                    shortDate = shortDate.Substring(2); // 2026/12/22 -> 26/12/22
+
+                int idx = grid.Rows.Add(tag, it.ActressName, it.Code, shortDate);
                 var row = grid.Rows[idx];
-                row.Height = UiScale.S(48);
+                row.Height = UiScale.S(32);
                 row.Tag = it;
                 if (it.IsNew && it.JableMatched)
                 {
-                    row.Cells["NewTag"].Style.ForeColor = it.HasChineseSub ? Color.FromArgb(2, 132, 199) : Color.FromArgb(22, 163, 74);
-                    row.Cells["NewTag"].Style.Font = new Font("Microsoft YaHei UI", 10f, FontStyle.Bold);
-                    row.Cells["Code"].Style.ForeColor = Color.FromArgb(37, 99, 235);
-                    row.Cells["Code"].Style.Font = new Font("Consolas", 10.5f, FontStyle.Bold);
+                    row.Cells["NewTag"].Style.ForeColor = it.HasChineseSub ? AppTheme.BadgeSubFg : AppTheme.BadgeNewFg;
+                    row.Cells["NewTag"].Style.Font = new Font("Microsoft YaHei UI", 8.8f, FontStyle.Bold);
+                    row.Cells["Code"].Style.ForeColor = AppTheme.CodeAccentFg;
+                    row.Cells["Code"].Style.Font = new Font("Consolas", 9.2f, FontStyle.Bold);
                 }
                 else
                 {
-                    row.DefaultCellStyle.ForeColor = Color.FromArgb(100, 116, 139);
+                    row.DefaultCellStyle.ForeColor = AppTheme.TextMuted;
                 }
             }
 

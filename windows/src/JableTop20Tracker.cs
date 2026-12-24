@@ -2420,6 +2420,162 @@ namespace JableTop20Tracker
         }
     }
 
+    static class CoverImageCache
+    {
+        static readonly object CacheLock = new object();
+        static readonly Dictionary<string, byte[]> BytesCache = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+        static readonly Queue<string> CacheOrder = new Queue<string>();
+        const int MaxCachedCovers = 120;
+        static readonly Regex RxDmmSmall = new Regex(@"(p[st])(\.jpg)(?:$|\?)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDetailCid = new Regex(@"cid=([a-z0-9_]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        public static List<string> BuildCandidateUrls(VideoItem it)
+        {
+            var list = new List<string>();
+            if (it == null) return list;
+
+            string raw = (it.CoverUrl ?? "").Trim();
+            if (raw.StartsWith("//")) raw = "https:" + raw;
+
+            if (Program.IsSafeHttpUrl(raw))
+            {
+                // Upgrade DMM small thumbnail (ps.jpg / pt.jpg) to HD jacket cover (pl.jpg) first, keeping original as fallback
+                if (raw.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0 && RxDmmSmall.IsMatch(raw))
+                {
+                    string hd = RxDmmSmall.Replace(raw, "pl$2", 1);
+                    if (!list.Contains(hd)) list.Add(hd);
+                }
+                if (!list.Contains(raw)) list.Add(raw);
+            }
+
+            if (!string.IsNullOrWhiteSpace(it.DetailUrl))
+            {
+                var m = RxDetailCid.Match(it.DetailUrl);
+                if (m.Success)
+                {
+                    string cid = m.Groups[1].Value.Trim().ToLowerInvariant();
+                    string pl = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "pl.jpg";
+                    string ps = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "ps.jpg";
+                    if (!list.Contains(pl)) list.Add(pl);
+                    if (!list.Contains(ps)) list.Add(ps);
+                }
+            }
+            return list;
+        }
+
+        public static bool TryGetCached(string key, out byte[] data)
+        {
+            data = null;
+            if (string.IsNullOrWhiteSpace(key)) return false;
+            lock (CacheLock)
+            {
+                return BytesCache.TryGetValue(key, out data) && data != null && data.Length > 0;
+            }
+        }
+
+        public static byte[] FetchForVideo(VideoItem it, string cacheKey)
+        {
+            byte[] cached;
+            if (TryGetCached(cacheKey, out cached)) return cached;
+
+            var urls = BuildCandidateUrls(it);
+            foreach (var url in urls)
+            {
+                byte[] bytes = DownloadImageBytes(url);
+                if (bytes != null && CanDecode(bytes))
+                {
+                    if (!string.IsNullOrWhiteSpace(cacheKey))
+                    {
+                        lock (CacheLock)
+                        {
+                            if (!BytesCache.ContainsKey(cacheKey))
+                            {
+                                if (CacheOrder.Count >= MaxCachedCovers)
+                                {
+                                    string oldest = CacheOrder.Dequeue();
+                                    BytesCache.Remove(oldest);
+                                }
+                                CacheOrder.Enqueue(cacheKey);
+                            }
+                            BytesCache[cacheKey] = bytes;
+                        }
+                    }
+                    return bytes;
+                }
+            }
+            return null;
+        }
+
+        public static Bitmap DecodeBitmap(byte[] data)
+        {
+            if (data == null || data.Length < 64) return null;
+            try
+            {
+                using (var ms = new MemoryStream(data))
+                using (var img = Image.FromStream(ms))
+                {
+                    return new Bitmap(img);
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static bool CanDecode(byte[] data)
+        {
+            using (var bmp = DecodeBitmap(data))
+            {
+                return bmp != null && bmp.Width > 16 && bmp.Height > 16;
+            }
+        }
+
+        static byte[] DownloadImageBytes(string url)
+        {
+            try
+            {
+                var req = (HttpWebRequest)WebRequest.Create(url);
+                req.Method = "GET";
+                req.Timeout = 8000;
+                req.ReadWriteTimeout = 8000;
+                req.KeepAlive = true;
+                req.UserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+                // Request JPEG/PNG so CDNs don't serve WebP/AVIF unsupported by .NET 4.x GDI+
+                req.Accept = "image/jpeg,image/png,image/gif,*/*;q=0.8";
+                if (url.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0)
+                    req.Referer = "https://www.dmm.co.jp/";
+                else if (url.IndexOf("av-wiki.net", StringComparison.OrdinalIgnoreCase) >= 0)
+                    req.Referer = "https://av-wiki.net/";
+
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                {
+                    if ((int)resp.StatusCode < 200 || (int)resp.StatusCode >= 300) return null;
+                    using (var s = resp.GetResponseStream())
+                    using (var ms = new MemoryStream())
+                    {
+                        if (s == null) return null;
+                        byte[] buf = new byte[16384];
+                        int n;
+                        int total = 0;
+                        const int maxBytes = 8 * 1024 * 1024;
+                        while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                        {
+                            total += n;
+                            if (total > maxBytes) return null;
+                            ms.Write(buf, 0, n);
+                        }
+                        return ms.ToArray();
+                    }
+                }
+            }
+            catch
+            {
+                return null;
+            }
+        }
+    }
+
     static class UiScale
     {
         public static float Factor { get; private set; }
@@ -2440,7 +2596,8 @@ namespace JableTop20Tracker
         CheckBox chkOnlyNew, chkOnlyJable, chkUpcoming;
         TextBox txtFilter, txtDetailIntro;
         ProgressBar progressBar;
-        Label lblStatus, lblDetailHeader;
+        Label lblStatus, lblDetailHeader, lblCoverHint;
+        PictureBox picDetailCover;
         ToolTip statusTip;
         DataGridView grid;
 
@@ -2450,6 +2607,9 @@ namespace JableTop20Tracker
         bool isRunning = false;
         bool showOriginalJp = false;
         int bgEnrichSeq = 0;
+        int coverLoadSeq = 0;
+        string currentCoverKey = "";
+        byte[] currentCoverBytes = null;
         string lastProbeDiag = "";
         readonly HashSet<string> loadingIntroCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -2661,15 +2821,61 @@ namespace JableTop20Tracker
             });
             grid.ContextMenuStrip = ctx;
 
-            // Detail Preview Panel (Chinese Title & Introduction + Play Button)
+            // Detail Preview Panel (Cover Image + Chinese Title & Introduction + Play Button)
             var detailPanel = new Panel
             {
                 Dock = DockStyle.Bottom,
-                Height = UiScale.S(136),
+                Height = UiScale.S(184),
                 BackColor = Color.FromArgb(248, 250, 252),
                 Padding = UiScale.P(14, 8, 14, 8)
             };
             var detailBorder = new Panel { Dock = DockStyle.Top, Height = 1, BackColor = Color.FromArgb(203, 213, 225) };
+
+            var detailLayout = new TableLayoutPanel
+            {
+                Dock = DockStyle.Fill,
+                ColumnCount = 2,
+                RowCount = 1,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty
+            };
+            detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Absolute, UiScale.S(238)));
+            detailLayout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            detailLayout.RowStyles.Add(new RowStyle(SizeType.Percent, 100f));
+
+            var coverFrame = new Panel
+            {
+                Dock = DockStyle.Fill,
+                Margin = UiScale.P(0, 2, 12, 2),
+                Padding = new Padding(1),
+                BackColor = Color.FromArgb(203, 213, 225)
+            };
+            picDetailCover = new PictureBox
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.FromArgb(15, 23, 42),
+                SizeMode = PictureBoxSizeMode.Zoom,
+                Cursor = Cursors.Hand
+            };
+            lblCoverHint = new Label
+            {
+                Dock = DockStyle.Fill,
+                TextAlign = ContentAlignment.MiddleCenter,
+                BackColor = Color.Transparent,
+                ForeColor = Color.FromArgb(148, 163, 184),
+                Font = new Font("Microsoft YaHei UI", 9f),
+                Text = "封面预览"
+            };
+            picDetailCover.Controls.Add(lblCoverHint);
+            picDetailCover.Click += (s, e) => ShowCoverLightbox();
+            coverFrame.Controls.Add(picDetailCover);
+
+            var detailRight = new Panel
+            {
+                Dock = DockStyle.Fill,
+                BackColor = Color.Transparent,
+                Margin = Padding.Empty
+            };
 
             var detailHeader = new TableLayoutPanel
             {
@@ -2726,16 +2932,22 @@ namespace JableTop20Tracker
                 BackColor = Color.White,
                 ForeColor = Color.FromArgb(51, 65, 85),
                 Font = new Font("Microsoft YaHei UI", 9.5f),
-                Text = "选中任意影片后，这里会显示翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。"
+                Text = "选中任意影片后，这里会显示封面图片、翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。"
             };
 
-            detailPanel.Controls.Add(txtDetailIntro);
-            detailPanel.Controls.Add(detailHeader);
+            detailRight.Controls.Add(txtDetailIntro);
+            detailRight.Controls.Add(detailHeader);
+
+            detailLayout.Controls.Add(coverFrame, 0, 0);
+            detailLayout.Controls.Add(detailRight, 1, 0);
+
+            detailPanel.Controls.Add(detailLayout);
             detailPanel.Controls.Add(detailBorder);
 
             var bottomPanel = new Panel { Dock = DockStyle.Bottom, Height = UiScale.S(46), BackColor = Color.White, Padding = UiScale.P(14, 9, 14, 9) };
             progressBar = new ProgressBar { Dock = DockStyle.Right, Width = UiScale.S(180), Style = ProgressBarStyle.Continuous };
             statusTip = new ToolTip { AutomaticDelay = 200, AutoPopDelay = 12000 };
+            statusTip.SetToolTip(picDetailCover, "点击查看大图封面");
             lblStatus = new Label
             {
                 Dock = DockStyle.Fill,
@@ -2758,11 +2970,12 @@ namespace JableTop20Tracker
         void UpdateDetailPanel()
         {
             var it = SelectedItem();
+            UpdateDetailCover(it);
             if (it == null)
             {
                 btnDetailPlay.Enabled = false;
                 lblDetailHeader.Text = "影片中文介绍（点击上方列表任意影片查看详情）";
-                txtDetailIntro.Text = "选中任意影片后，这里会显示翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。";
+                txtDetailIntro.Text = "选中任意影片后，这里会显示封面图片、翻译好的中文简介、厂商/时长信息以及精准匹配的 Jable 链接。";
                 return;
             }
 
@@ -2801,6 +3014,151 @@ namespace JableTop20Tracker
                     txtDetailIntro.Text = (intro ?? "").Replace("\r\n", "\n").Replace("\n", "\r\n");
                 }
             }
+        }
+
+        void UpdateDetailCover(VideoItem it)
+        {
+            if (picDetailCover == null || lblCoverHint == null) return;
+            if (it == null)
+            {
+                coverLoadSeq++;
+                currentCoverKey = "";
+                currentCoverBytes = null;
+                SetDetailCoverBitmap(null, "封面预览");
+                return;
+            }
+
+            string key = !string.IsNullOrWhiteSpace(it.Code) ? it.Code.Trim().ToUpperInvariant() : (it.CoverUrl ?? "");
+            if (string.Equals(currentCoverKey, key, StringComparison.OrdinalIgnoreCase) && picDetailCover.Image != null)
+            {
+                return;
+            }
+
+            currentCoverKey = key;
+            currentCoverBytes = null;
+            int mySeq = ++coverLoadSeq;
+
+            byte[] cached;
+            if (CoverImageCache.TryGetCached(key, out cached))
+            {
+                var bmp = CoverImageCache.DecodeBitmap(cached);
+                if (bmp != null)
+                {
+                    currentCoverBytes = cached;
+                    SetDetailCoverBitmap(bmp, null);
+                    return;
+                }
+            }
+
+            var candidates = CoverImageCache.BuildCandidateUrls(it);
+            if (candidates.Count == 0)
+            {
+                SetDetailCoverBitmap(null, "暂无封面");
+                return;
+            }
+
+            SetDetailCoverBitmap(null, "封面加载中...");
+            Task.Run(() =>
+            {
+                byte[] bytes = CoverImageCache.FetchForVideo(it, key);
+                Bitmap bmp = bytes != null ? CoverImageCache.DecodeBitmap(bytes) : null;
+
+                if (IsDisposed || !IsHandleCreated)
+                {
+                    if (bmp != null) bmp.Dispose();
+                    return;
+                }
+
+                try
+                {
+                    BeginInvoke((Action)(() =>
+                    {
+                        if (IsDisposed || mySeq != coverLoadSeq)
+                        {
+                            if (bmp != null) bmp.Dispose();
+                            return;
+                        }
+                        if (bmp != null)
+                        {
+                            currentCoverBytes = bytes;
+                            SetDetailCoverBitmap(bmp, null);
+                        }
+                        else
+                        {
+                            SetDetailCoverBitmap(null, "封面加载失败");
+                        }
+                    }));
+                }
+                catch
+                {
+                    if (bmp != null) bmp.Dispose();
+                }
+            });
+        }
+
+        void SetDetailCoverBitmap(Bitmap bmp, string hintText)
+        {
+            var old = picDetailCover.Image;
+            picDetailCover.Image = bmp;
+            if (old != null && !ReferenceEquals(old, bmp))
+            {
+                try { old.Dispose(); } catch { }
+            }
+            if (bmp != null)
+            {
+                lblCoverHint.Visible = false;
+                picDetailCover.Cursor = Cursors.Hand;
+            }
+            else
+            {
+                lblCoverHint.Text = hintText ?? "";
+                lblCoverHint.Visible = true;
+                picDetailCover.Cursor = Cursors.Default;
+            }
+        }
+
+        void ShowCoverLightbox()
+        {
+            if (currentCoverBytes == null || currentCoverBytes.Length == 0) return;
+            var bmp = CoverImageCache.DecodeBitmap(currentCoverBytes);
+            if (bmp == null) return;
+
+            var it = SelectedItem();
+            string title = it != null ? string.Format("[{0}] {1}", it.Code, it.DisplayTitle) : "影片封面大图";
+
+            using (bmp)
+            using (var dlg = new Form())
+            {
+                dlg.Text = title;
+                dlg.StartPosition = FormStartPosition.CenterParent;
+                dlg.BackColor = Color.FromArgb(15, 23, 42);
+                dlg.KeyPreview = true;
+                dlg.Size = UiScale.Sz(920, 660);
+                dlg.MinimumSize = UiScale.Sz(480, 360);
+                try { dlg.Icon = Icon; } catch { }
+
+                var pb = new PictureBox
+                {
+                    Dock = DockStyle.Fill,
+                    Image = bmp,
+                    SizeMode = PictureBoxSizeMode.Zoom,
+                    BackColor = Color.FromArgb(15, 23, 42),
+                    Cursor = Cursors.Hand
+                };
+                pb.Click += (s, e) => dlg.Close();
+                dlg.KeyDown += (s, e) => { if (e.KeyCode == Keys.Escape) dlg.Close(); };
+                dlg.Controls.Add(pb);
+                dlg.ShowDialog(this);
+            }
+        }
+
+        protected override void OnFormClosed(FormClosedEventArgs e)
+        {
+            if (picDetailCover != null && picDetailCover.Image != null)
+            {
+                try { picDetailCover.Image.Dispose(); picDetailCover.Image = null; } catch { }
+            }
+            base.OnFormClosed(e);
         }
 
         void TriggerOnDemandSynopsis(VideoItem it)

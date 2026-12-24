@@ -52,7 +52,7 @@ public class MainActivity extends AppCompatActivity {
     private List<Models.VideoItem> top20Items = new ArrayList<>();
     private List<Models.VideoItem> rookieItems = new ArrayList<>();
     private List<Models.VideoItem> allItems = new ArrayList<>();
-    private int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人
+    private int activeModule = 0; // 0 = 顶级施法材料, 1 = 强力新晋法师
     private boolean rookieLoaded = false;
     private VideoAdapter adapter;
 
@@ -74,7 +74,7 @@ public class MainActivity extends AppCompatActivity {
                         tvStatus.setText("名单已更新：当前追踪 " + watchlist.actresses.size() + " 位女优，正在重新扫描...");
                         startScan();
                     } else {
-                        tvStatus.setText("Top20 名单已更新（" + watchlist.actresses.size() + " 位女优），切回 Top20 女优后可刷新");
+                        tvStatus.setText("名单已更新（" + watchlist.actresses.size() + " 位女优），切回「顶级施法材料」后可刷新");
                     }
                 }
             });
@@ -125,8 +125,8 @@ public class MainActivity extends AppCompatActivity {
         });
 
         tabModules = findViewById(R.id.tabModules);
-        tabModules.addTab(tabModules.newTab().setText("Top20 女优"));
-        tabModules.addTab(tabModules.newTab().setText("实力新人"));
+        tabModules.addTab(tabModules.newTab().setText("顶级施法材料"));
+        tabModules.addTab(tabModules.newTab().setText("强力新晋法师"));
         tabModules.addOnTabSelectedListener(new TabLayout.OnTabSelectedListener() {
             @Override
             public void onTabSelected(TabLayout.Tab tab) {
@@ -144,7 +144,7 @@ public class MainActivity extends AppCompatActivity {
                 if (activeModule == 1 && !rookieLoaded) {
                     startScan();
                 } else {
-                    String modLabel = activeModule == 1 ? "实力新人" : "Top20 女优";
+                    String modLabel = activeModule == 1 ? "强力新晋法师" : "顶级施法材料";
                     tvStatus.setText("已切换至「" + modLabel + "」：当前已加载 " + allItems.size() + " 部作品");
                 }
             }
@@ -252,7 +252,7 @@ public class MainActivity extends AppCompatActivity {
         if (isRunning) return;
         isRunning = true;
         final boolean isRookieMode = (activeModule == 1);
-        final String modLabel = isRookieMode ? "实力新人" : "Top20";
+        final String modLabel = isRookieMode ? "强力新晋法师" : "顶级施法材料";
         watchlist = WatchlistStore.load(this);
         config = WatchlistStore.loadConfig(this);
         config.includeUpcoming = chipUpcoming.isChecked();

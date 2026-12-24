@@ -152,7 +152,7 @@ jobs:
             gh release upload "$TAG" release-assets/* --clobber
           else
             gh release create "$TAG" release-assets/* \
-              --title "Jable 新片助手 $TAG" \
+              --title "J助手 $TAG" \
               --generate-notes
           fi
 

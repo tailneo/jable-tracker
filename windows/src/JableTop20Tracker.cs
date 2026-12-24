@@ -2614,7 +2614,7 @@ namespace JableTop20Tracker
             if (cfg == null || cfg.channel == "none" || string.IsNullOrWhiteSpace(cfg.tokenOrUrl))
                 return "未配置微信推送通道";
 
-            string title = string.Format("Jable Top 20 发现 {0} 部新片 ({1})", items.Count, DateTime.Now.ToString("MM-dd"));
+            string title = string.Format("J助手 发现 {0} 部新片 ({1})", items.Count, DateTime.Now.ToString("MM-dd"));
             var md = new StringBuilder();
             md.AppendLine(string.Format("### 发现 {0} 部 Top 20 女优新片", items.Count));
             md.AppendLine();
@@ -2694,7 +2694,7 @@ namespace JableTop20Tracker
         {
             var sb = new StringBuilder();
             sb.AppendLine("<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>");
-            sb.AppendLine("<title>Jable Top 20 新片报告</title>");
+            sb.AppendLine("<title>J助手 新片报告</title>");
             sb.AppendLine("<style>");
             sb.AppendLine("body{font-family:'Microsoft YaHei UI',system-ui,sans-serif;background:#0f172a;color:#e2e8f0;margin:0;padding:24px;}");
             sb.AppendLine(".wrap{max-width:1160px;margin:0 auto;}");
@@ -2717,7 +2717,7 @@ namespace JableTop20Tracker
             sb.AppendLine(".actions a{flex:1;text-align:center;padding:9px;text-decoration:none;font-size:13px;font-weight:600;color:#38bdf8;}");
             sb.AppendLine(".actions a:hover{background:#334155;} .actions a+a{border-left:1px solid #334155;color:#94a3b8;}");
             sb.AppendLine("</style></head><body><div class='wrap'>");
-            sb.AppendLine("<h1>Jable Top 20 女优新片追踪报告</h1>");
+            sb.AppendLine("<h1>J助手 新片追踪报告</h1>");
             sb.AppendLine(string.Format("<div class='meta'>生成时间：{0} ｜ 当前展示 {1} 条（本次共扫描 {2} 条近期作品）</div>",
                 DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), items.Count, totalScanned));
             sb.AppendLine("<div class='grid'>");
@@ -2941,7 +2941,7 @@ namespace JableTop20Tracker
         List<VideoItem> top20Items = new List<VideoItem>();
         List<VideoItem> rookieItems = new List<VideoItem>();
         List<VideoItem> allItems = new List<VideoItem>();
-        int activeModule = 0; // 0 = Top20 女优, 1 = 实力新人
+        int activeModule = 0; // 0 = 顶级施法材料, 1 = 强力新晋法师
         bool rookieLoaded = false;
         bool isRunning = false;
         bool showOriginalJp = false;
@@ -2955,7 +2955,7 @@ namespace JableTop20Tracker
         public MainForm()
         {
             AutoScaleMode = AutoScaleMode.None;
-            Text = "Jable 新片助手（Top20 女优 + 实力新人 · 便携版）";
+            Text = "J助手";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
             Size = UiScale.Sz(1220, 780);
             MinimumSize = UiScale.Sz(960, 600);
@@ -3017,12 +3017,12 @@ namespace JableTop20Tracker
                 WrapContents = true
             };
 
-            btnTabTop20 = MakeButton("★ Top20 女优", Color.FromArgb(37, 99, 235), Color.White);
+            btnTabTop20 = MakeButton("★ 顶级施法材料", Color.FromArgb(37, 99, 235), Color.White);
             btnTabTop20.MinimumSize = UiScale.Sz(0, 34);
             btnTabTop20.Padding = UiScale.P(14, 4, 14, 4);
             btnTabTop20.Click += async (s, e) => await SwitchModuleAsync(0);
 
-            btnTabRookies = MakeButton("✦ 实力新人", Color.White, Color.FromArgb(51, 65, 85));
+            btnTabRookies = MakeButton("✦ 强力新晋法师", Color.White, Color.FromArgb(51, 65, 85));
             btnTabRookies.MinimumSize = UiScale.Sz(0, 34);
             btnTabRookies.Padding = UiScale.P(14, 4, 14, 4);
             btnTabRookies.Click += async (s, e) => await SwitchModuleAsync(1);
@@ -3033,7 +3033,7 @@ namespace JableTop20Tracker
                 ForeColor = Color.FromArgb(100, 116, 139),
                 Font = new Font("Microsoft YaHei UI", 9.2f),
                 Margin = UiScale.P(8, 8, 0, 4),
-                Text = "当前模块：Top20 女优（追踪自定义关注名单近期新作与预约）"
+                Text = "当前模块：顶级施法材料（追踪自定义关注名单近期新作与预约）"
             };
 
             modulePanel.Controls.AddRange(new Control[] { btnTabTop20, btnTabRookies, lblModuleHint });
@@ -3043,12 +3043,12 @@ namespace JableTop20Tracker
                 Dock = DockStyle.Top,
                 AutoSize = true,
                 AutoSizeMode = AutoSizeMode.GrowAndShrink,
-                Padding = UiScale.P(16, 10, 16, 10),
+                Padding = UiScale.P(10, 7, 10, 7),
                 BackColor = Color.FromArgb(241, 245, 249),
                 WrapContents = true
             };
 
-            chkOnlyNew = new CheckBox { Text = "仅显示未看新片", Checked = true, AutoSize = true, Margin = UiScale.P(0, 5, 16, 4) };
+            chkOnlyNew = new CheckBox { Text = "仅未看新片", Checked = true, AutoSize = true, Margin = UiScale.P(0, 4, 10, 2) };
             chkOnlyNew.CheckedChanged += async (s, e) =>
             {
                 RefreshGrid();
@@ -3058,7 +3058,7 @@ namespace JableTop20Tracker
                 }
             };
 
-            chkOnlyJable = new CheckBox { Text = "仅显示 Jable 已收录", Checked = config.onlyJableMatched, AutoSize = true, ForeColor = Color.FromArgb(37, 99, 235), Margin = UiScale.P(0, 5, 16, 4) };
+            chkOnlyJable = new CheckBox { Text = "仅Jable已收录", Checked = config.onlyJableMatched, AutoSize = true, ForeColor = Color.FromArgb(37, 99, 235), Margin = UiScale.P(0, 4, 10, 2) };
             chkOnlyJable.CheckedChanged += (s, e) =>
             {
                 config.onlyJableMatched = chkOnlyJable.Checked;
@@ -3066,16 +3066,14 @@ namespace JableTop20Tracker
                 RefreshGrid();
             };
 
-            chkUpcoming = new CheckBox { Text = "包含即将发售(预约)", Checked = config.includeUpcoming, AutoSize = true, Margin = UiScale.P(0, 5, 18, 4) };
+            chkUpcoming = new CheckBox { Text = "含预约", Checked = config.includeUpcoming, AutoSize = true, Margin = UiScale.P(0, 4, 10, 2) };
             chkUpcoming.CheckedChanged += (s, e) => { config.includeUpcoming = chkUpcoming.Checked; Program.SaveConfig(config); };
 
-            var lblSearch = new Label { Text = "筛选：", AutoSize = true, Margin = UiScale.P(0, 6, 4, 4) };
-            txtFilter = new TextBox { Width = UiScale.S(200), Margin = UiScale.P(0, 2, 14, 2) };
+            var lblSearch = new Label { Text = "筛选：", AutoSize = true, Margin = UiScale.P(0, 5, 2, 2) };
+            txtFilter = new TextBox { Width = UiScale.S(110), Margin = UiScale.P(0, 2, 4, 2) };
             txtFilter.TextChanged += (s, e) => RefreshGrid();
 
-            var lblTip = new Label { Text = "提示：左侧点选影片，右侧查看封面图与中文介绍并播放（双击列表行也可直接播放）", AutoSize = true, ForeColor = Color.FromArgb(100, 116, 139), Margin = UiScale.P(4, 6, 0, 4) };
-
-            filterPanel.Controls.AddRange(new Control[] { chkOnlyNew, chkOnlyJable, chkUpcoming, lblSearch, txtFilter, lblTip });
+            filterPanel.Controls.AddRange(new Control[] { chkOnlyNew, chkOnlyJable, chkUpcoming, lblSearch, txtFilter });
 
             grid = new DataGridView
             {
@@ -3172,21 +3170,34 @@ namespace JableTop20Tracker
             mainSplit.Panel1.BackColor = Color.White;
             mainSplit.Panel2.BackColor = Color.FromArgb(248, 250, 252);
             mainSplit.Panel1.Controls.Add(grid);
+            mainSplit.Panel1.Controls.Add(filterPanel);
 
             var detailPanel = new Panel
             {
                 Dock = DockStyle.Fill,
                 BackColor = Color.FromArgb(248, 250, 252),
-                Padding = UiScale.P(14, 12, 14, 12)
+                Padding = UiScale.P(12, 8, 12, 10)
             };
 
             var coverFrame = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(290),
+                Height = UiScale.S(360),
                 Margin = Padding.Empty,
                 Padding = new Padding(1),
                 BackColor = Color.FromArgb(203, 213, 225)
+            };
+            detailPanel.Resize += (s, e) =>
+            {
+                int availH = detailPanel.ClientSize.Height;
+                if (availH > UiScale.S(380))
+                {
+                    int targetH = (int)(availH * 0.57);
+                    int minH = UiScale.S(250);
+                    int maxH = Math.Min(UiScale.S(520), availH - UiScale.S(220));
+                    if (maxH >= minH)
+                        coverFrame.Height = Math.Max(minH, Math.Min(maxH, targetH));
+                }
             };
             picDetailCover = new PictureBox
             {
@@ -3211,15 +3222,15 @@ namespace JableTop20Tracker
             var detailInfoHeader = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(78),
-                Padding = UiScale.P(0, 10, 0, 6),
+                Height = UiScale.S(68),
+                Padding = UiScale.P(0, 8, 0, 4),
                 BackColor = Color.Transparent
             };
 
             lblDetailHeader = new Label
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(42),
+                Height = UiScale.S(38),
                 TextAlign = ContentAlignment.TopLeft,
                 Font = new Font("Microsoft YaHei UI", 10.5f, FontStyle.Bold),
                 ForeColor = Color.FromArgb(15, 23, 42),
@@ -3326,7 +3337,6 @@ namespace JableTop20Tracker
             bottomPanel.Controls.Add(progressBar);
 
             Controls.Add(mainSplit);
-            Controls.Add(filterPanel);
             Controls.Add(modulePanel);
             Controls.Add(topPanel);
             Controls.Add(bottomPanel);
@@ -3365,8 +3375,8 @@ namespace JableTop20Tracker
             if (lblModuleHint != null)
             {
                 lblModuleHint.Text = isRookie
-                    ? "当前模块：实力新人（收录近半年潜力新人与重点新秀，支持与 Top20 相同的 Jable 核验、翻译、封面与推送）"
-                    : "当前模块：Top20 女优（追踪自定义关注名单近期新作与预约）";
+                    ? "当前模块：强力新晋法师（收录近半年潜力新人与重点新秀，支持 Jable 核验、翻译、封面与推送）"
+                    : "当前模块：顶级施法材料（追踪自定义关注名单近期新作与预约）";
             }
         }
 
@@ -3391,7 +3401,7 @@ namespace JableTop20Tracker
             }
             else
             {
-                string modName = activeModule == 1 ? "实力新人" : "Top20 女优";
+                string modName = activeModule == 1 ? "强力新晋法师" : "顶级施法材料";
                 UpdateStatus(string.Format("已切换至「{0}」：当前已缓存 {1} 部作品（未看新片 {2} 部）。", modName, allItems.Count, visibleNew.Count));
             }
         }
@@ -3813,7 +3823,7 @@ namespace JableTop20Tracker
             config.onlyJableMatched = chkOnlyJable.Checked;
 
             bool isRookieMode = activeModule == 1;
-            string modLabel = isRookieMode ? "实力新人" : "Top20 女优";
+            string modLabel = isRookieMode ? "强力新晋法师" : "顶级施法材料";
 
             var swTotal = Stopwatch.StartNew();
             progressBar.Minimum = 0;
@@ -3837,7 +3847,7 @@ namespace JableTop20Tracker
                             {
                                 int pct = total > 0 ? (int)(done * 45.0 / total) : 45;
                                 progressBar.Value = Math.Min(45, pct);
-                                lblStatus.Text = string.Format("第 1/3 步：拉取实力新人 {0}/{1}（{2}）", done, total, name);
+                                lblStatus.Text = string.Format("第 1/3 步：拉取强力新晋法师 {0}/{1}（{2}）", done, total, name);
                             }));
                         },
                         msg => { lock (errs) errs.Add(msg); }

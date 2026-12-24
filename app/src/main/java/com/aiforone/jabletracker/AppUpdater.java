@@ -142,7 +142,7 @@ public class AppUpdater {
             Toast.makeText(ctx, "请先填写并保存 GitHub 仓库与只读 Token", Toast.LENGTH_SHORT).show();
             return;
         }
-        String shareMsg = "【Jable 新片助手 · 好友更新口令】\n"
+        String shareMsg = "【J助手 · 好友更新口令】\n"
                 + "复制整段消息后，打开 App → 右上角 ⋮ → 检查应用更新，即可一键开启自动更新：\n"
                 + INVITE_PREFIX + repo + "::" + token;
         ClipboardManager cm = (ClipboardManager) ctx.getSystemService(Context.CLIPBOARD_SERVICE);

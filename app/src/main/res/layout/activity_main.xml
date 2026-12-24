@@ -14,7 +14,7 @@
         android:background="@color/card_bg"
         android:elevation="2dp"
         app:menu="@menu/menu_main"
-        app:title="Jable 新片助手"
+        app:title="J助手"
         app:titleTextColor="@color/text_primary" />
 
     <com.google.android.material.tabs.TabLayout

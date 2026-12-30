@@ -15,6 +15,12 @@
 
 ## 更新日志
 
+- **v1.6.7**
+  - **面向公开 GitHub 仓库全面重写双端软件更新模块（零配置、免 Token、防限流）**：
+    - 彻底移除旧版私密仓库 PAT Token、好友口令 (`JABLE-UPDATE::`) 与剪贴板嗅探等繁琐流程；点击「检查更新」一键直连公开仓库 `tailneo/jable-tracker` 检测新版，弹窗内直接提供「启动时自动检查」开关与「浏览器打开发布页」。
+    - 新增 **GitHub API + 零限流公开网页（`/releases/latest` 302 跳转 + `/releases/expanded_assets/` + Release 正文）双通道自动回退**，彻底解决共享代理出口 IP 触发 `api.github.com` 每小时 60 次限流（HTTP 403）导致无法更新的问题。
+    - 升级下载与安装体验：实时显示百分比、MB 进度与**实时下载速度（KB/s / MB/s）**、断连自动重试、严格字节数完整性校验（Windows 校验 PE 头 `MZ` 并启动自动清理 `.old`/残留下载；Android 校验 ZIP 头 `PK` 与 `PackageManager` 解析校验）。
+    - GitHub Actions 自动从 `README.md` 提取对应版本的中文更新日志写入 Release 正文，应用内弹窗直接呈现完整中文更新说明。
 - **v1.6.6**
   - **双端全面支持 Jable `/s0/videos/` 镜像路径索引**：修复此前检索限定 `site:jable.tv/videos/` 与 URL 正则拒绝 `jable.tv/s0/videos/<slug>/` 导致大量真实在库正片漏检的隐藏缺陷（全量 21 位女优实测一次额外找回 `IPZZ-876`/`IPZZ-827`/`IPZZ-802`/`IPZZ-778`/`ROE-499`/`PRED-906`/`DASS-787`/`JUR-719`/`DASS-886`/`ACHJ-080`/`MNGS-089`/`MNGS-034` 等十余部正片）。
   - **修复 Windows 批量 `OR` 核验漏判与高并发软限流**：将 API 并发度由 6 降为 3 防突发软限流，且对所有多番号 `OR` 批内未命中番号无条件执行单条精确补查，彻底消除批内漏判（立即找回 `FNS-256`/`FNS-247`/`IPZZ-971`/`IPZZ-854`/`MIRD-284` 等已收录正片）。

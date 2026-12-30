@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.6.5)'
+        description: 'Release tag (e.g. v1.6.7)'
         required: true
-        default: 'v1.6.6'
+        default: 'v1.6.7'
 
 permissions:
   contents: write
@@ -185,12 +185,45 @@ jobs:
           TAG: ${{ needs.build-android.outputs.tag }}
         run: |
           ls -lh release-assets/
+          python3 - <<'PY'
+          import os, re
+          tag = os.environ["TAG"]
+          ver = tag.lstrip("vV")
+          with open("README.md", "r", encoding="utf-8") as f:
+              lines = f.read().splitlines()
+          capturing = False
+          out = []
+          pat_start = re.compile(r"^\s*-\s*\*\*v?" + re.escape(ver) + r"\*\*", re.IGNORECASE)
+          pat_next = re.compile(r"^\s*-\s*\*\*v?\d+\.\d+", re.IGNORECASE)
+          for line in lines:
+              if not capturing:
+                  if pat_start.match(line):
+                      capturing = True
+                  continue
+              if pat_next.match(line) or line.startswith("#"):
+                  break
+              if line.strip():
+                  out.append(line[2:] if line.startswith("  ") else line)
+          if out:
+              with open("release_notes.md", "w", encoding="utf-8") as wf:
+                  wf.write(f"## J助手 {tag} 更新内容\n\n" + "\n".join(out) + "\n")
+          PY
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" release-assets/* --clobber
+            if [ -f release_notes.md ]; then
+              gh release edit "$TAG" --notes-file release_notes.md
+            fi
           else
-            gh release create "$TAG" release-assets/* \
-              --title "J助手 $TAG" \
-              --generate-notes
+            if [ -f release_notes.md ]; then
+              gh release create "$TAG" release-assets/* \
+                --title "J助手 $TAG" \
+                --notes-file release_notes.md
+            else
+              gh release create "$TAG" release-assets/* \
+                --title "J助手 $TAG" \
+                --generate-notes
+            fi
           fi
 
       - name: Sync versioned download links in README.md

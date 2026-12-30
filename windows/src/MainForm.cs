@@ -311,7 +311,7 @@ namespace JableTop20Tracker
             btnUpdate = MakeButton("检查更新", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);
             btnUpdate.MinimumSize = UiScale.Sz(0, 32);
             btnUpdate.Padding = UiScale.P(10, 4, 10, 4);
-            btnUpdate.Click += (s, e) => AppDialogs.ShowUpdateDialog(this, config);
+            btnUpdate.Click += async (s, e) => await AppUpdater.CheckManuallyAsync(this, config, btnUpdate, UpdateStatus);
 
             BuildToolsMenu();
             btnTools = MakeButton("⚙ 工具与设置 ▾", AppTheme.BtnNeutralBg, AppTheme.BtnNeutralFg);

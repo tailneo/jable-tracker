@@ -86,7 +86,7 @@ namespace JableTop20Tracker
             windowY = -1;
             windowW = 0;
             windowH = 0;
-            windowMaximized = false;
+            windowMaximized = true;
             splitterDistance = 0;
         }
     }

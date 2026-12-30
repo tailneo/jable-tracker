@@ -129,9 +129,37 @@ namespace JableTop20Tracker
             }
         }
 
+        public static void ClampFormToScreen(Form form)
+        {
+            if (form == null || form.WindowState == FormWindowState.Maximized) return;
+            try
+            {
+                Rectangle wa = Screen.FromControl(form).WorkingArea;
+                if (wa.Width <= 0 || wa.Height <= 0) wa = Screen.PrimaryScreen.WorkingArea;
+                int maxW = Math.Max(360, (int)(wa.Width * 0.94));
+                int maxH = Math.Max(280, (int)(wa.Height * 0.92));
+
+                if (form.MinimumSize.Width > maxW || form.MinimumSize.Height > maxH)
+                {
+                    form.MinimumSize = new Size(
+                        Math.Min(form.MinimumSize.Width, maxW),
+                        Math.Min(form.MinimumSize.Height, maxH));
+                }
+
+                int w = Math.Min(form.Width, maxW);
+                int h = Math.Min(form.Height, maxH);
+                if (w != form.Width || h != form.Height)
+                {
+                    form.Size = new Size(w, h);
+                }
+            }
+            catch { }
+        }
+
         public static void ApplyToForm(Form form)
         {
             if (form == null) return;
+            ClampFormToScreen(form);
             form.BackColor = WindowBg;
             form.ForeColor = TextPrimary;
             ApplyToControlTree(form);

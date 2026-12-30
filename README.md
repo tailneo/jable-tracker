@@ -15,6 +15,8 @@
 
 ## 更新日志
 
+- **v1.6.2**
+  - **Windows 端高 DPI 窗口与全屏完整适配**：修复 200%/150% 等高缩放屏幕下默认窗口高度超出屏幕工作区导致底部状态栏与按钮被任务栏遮挡的问题；默认以最大化完整展示全部界面，还原窗口与全部设置弹窗均自动约束在当前屏幕可用工作区内；右侧封面区域按实际标题栏、操作按钮栏高度动态计算，避免简介区被挤压。
 - **v1.6.1**
   - **彻底修复双端封面加载失败**：将 AV-Wiki 抓取的 `awsimgsrc.dmm.co.jp/pics_dig/...?...&f=webp` 封面自动改写为稳定直出的 `pics.dmm.co.jp` 高清 JPEG（`pl.jpg`），修复 Windows 正则吃掉 `?` 导致 URL 损坏的 Bug，新增基于 `DetailUrl`/`CoverUrl`/番号的多候选高清封面兜底、瞬断自动重试以及 Windows 封面失败「点击重试」。
   - **双端新增 IPv4 优先防污染链路，彻底解决代理 Fake-IP 下的搜索引擎与源站超时**：Windows 端通过 `BindIPEndPointDelegate`、Android 端通过 OkHttp `IPv4FirstDns` 自动优先连接 IPv4（兼容纯 IPv6 网络），修复 Clash/TUN Fake-IP 环境下被 IPv6 穿透导致的 Yahoo Japan 超时、FANZA 配信与封面连接重置问题，免费引擎探测瞬间满血恢复。

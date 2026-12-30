@@ -56,7 +56,10 @@ namespace JableTop20Tracker
             AutoScaleMode = AutoScaleMode.None;
             Text = "J助手 v" + AppMeta.Version;
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
-            MinimumSize = UiScale.Sz(940, 580);
+            Rectangle initWa = Screen.PrimaryScreen.WorkingArea;
+            MinimumSize = new Size(
+                Math.Min(UiScale.S(860), Math.Max(480, initWa.Width - 40)),
+                Math.Min(UiScale.S(540), Math.Max(360, initWa.Height - 40)));
             StartPosition = FormStartPosition.CenterScreen;
             KeyPreview = true;
 
@@ -89,9 +92,11 @@ namespace JableTop20Tracker
             {
                 AppTheme.ApplyTitleBar(this);
                 RestoreSplitterDistance();
+                UpdateCoverFrameHeight();
                 AppUpdater.CheckOnLaunchIfNeeded(this, config, UpdateStatus);
                 await RunCheckAsync();
             };
+            SizeChanged += (s, e) => UpdateCoverFrameHeight();
         }
 
         void SafeBeginInvoke(Action action)
@@ -109,12 +114,20 @@ namespace JableTop20Tracker
 
         void RestoreWindowBounds()
         {
-            Size = UiScale.Sz(1260, 800);
+            Rectangle primaryWa = Screen.PrimaryScreen.WorkingArea;
+            int defW = Math.Min(UiScale.S(1200), (int)(primaryWa.Width * 0.90));
+            int defH = Math.Min(UiScale.S(700), (int)(primaryWa.Height * 0.88));
+            defW = Math.Max(MinimumSize.Width, Math.Min(defW, primaryWa.Width));
+            defH = Math.Max(MinimumSize.Height, Math.Min(defH, primaryWa.Height));
+            Size = new Size(defW, defH);
+
+            bool shouldMaximize = config.windowMaximized || config.windowW <= 0 || config.windowH <= 0;
+
             if (config.windowW >= MinimumSize.Width && config.windowH >= MinimumSize.Height)
             {
                 var targetRect = new Rectangle(config.windowX, config.windowY, config.windowW, config.windowH);
                 bool intersectsAnyScreen = false;
-                Rectangle chosenArea = Screen.PrimaryScreen.WorkingArea;
+                Rectangle chosenArea = primaryWa;
                 foreach (var scr in Screen.AllScreens)
                 {
                     var inter = Rectangle.Intersect(scr.WorkingArea, targetRect);
@@ -128,8 +141,15 @@ namespace JableTop20Tracker
 
                 if (intersectsAnyScreen)
                 {
-                    int w = Math.Min(config.windowW, chosenArea.Width);
-                    int h = Math.Min(config.windowH, chosenArea.Height);
+                    // If a previous build saved oversized bounds exceeding the working area, open maximized cleanly
+                    if (config.windowW >= chosenArea.Width || config.windowH >= chosenArea.Height)
+                    {
+                        shouldMaximize = true;
+                    }
+                    int maxNormalW = Math.Max(MinimumSize.Width, (int)(chosenArea.Width * 0.94));
+                    int maxNormalH = Math.Max(MinimumSize.Height, (int)(chosenArea.Height * 0.92));
+                    int w = Math.Max(MinimumSize.Width, Math.Min(config.windowW, maxNormalW));
+                    int h = Math.Max(MinimumSize.Height, Math.Min(config.windowH, maxNormalH));
                     int x = Math.Max(chosenArea.Left, Math.Min(chosenArea.Right - w, config.windowX));
                     int y = Math.Max(chosenArea.Top, Math.Min(chosenArea.Bottom - h, config.windowY));
                     StartPosition = FormStartPosition.Manual;
@@ -137,7 +157,8 @@ namespace JableTop20Tracker
                     Size = new Size(w, h);
                 }
             }
-            if (config.windowMaximized)
+
+            if (shouldMaximize)
             {
                 WindowState = FormWindowState.Maximized;
             }
@@ -480,21 +501,12 @@ namespace JableTop20Tracker
             coverFrame = new Panel
             {
                 Dock = DockStyle.Top,
-                Height = UiScale.S(480),
+                Height = UiScale.S(360),
                 Margin = Padding.Empty,
                 Padding = new Padding(1),
                 BackColor = AppTheme.Border
             };
-            detailPanel.Resize += (s, e) =>
-            {
-                int availH = detailPanel.ClientSize.Height;
-                if (availH > UiScale.S(320))
-                {
-                    int reserved = UiScale.S(204);
-                    int minH = UiScale.S(220);
-                    coverFrame.Height = Math.Max(minH, availH - reserved);
-                }
-            };
+            detailPanel.Resize += (s, e) => UpdateCoverFrameHeight();
             picDetailCover = new PictureBox
             {
                 Dock = DockStyle.Fill,
@@ -558,6 +570,7 @@ namespace JableTop20Tracker
                 BackColor = Color.Transparent,
                 WrapContents = true
             };
+            detailActionBar.SizeChanged += (s, e) => UpdateCoverFrameHeight();
 
             btnDetailPlay = MakeButton("▶ Jable 播放", AppTheme.AccentPrimary, Color.White);
             btnDetailPlay.MinimumSize = UiScale.Sz(0, 30);
@@ -1231,6 +1244,23 @@ namespace JableTop20Tracker
             }
         }
 
+        void UpdateCoverFrameHeight()
+        {
+            if (detailPanel == null || coverFrame == null || detailInfoHeader == null || detailActionBar == null) return;
+            int availH = detailPanel.ClientSize.Height - detailPanel.Padding.Vertical;
+            if (availH <= 0) return;
+            int headerH = detailInfoHeader.Height;
+            int actionH = Math.Max(UiScale.S(38), detailActionBar.Height);
+            int minIntroH = UiScale.S(115);
+            int targetCoverH = availH - headerH - actionH - minIntroH;
+            int minCoverH = Math.Min(UiScale.S(160), Math.Max(80, availH / 3));
+            int clamped = Math.Max(minCoverH, targetCoverH);
+            if (coverFrame.Height != clamped)
+            {
+                coverFrame.Height = clamped;
+            }
+        }
+
         void OnCoverClicked()
         {
             if (picDetailCover != null && picDetailCover.Image != null && currentCoverBytes != null && currentCoverBytes.Length > 0)
@@ -1264,6 +1294,7 @@ namespace JableTop20Tracker
                 dlg.KeyPreview = true;
                 dlg.Size = UiScale.Sz(940, 680);
                 dlg.MinimumSize = UiScale.Sz(480, 360);
+                AppTheme.ClampFormToScreen(dlg);
                 try { dlg.Icon = Icon; } catch { }
 
                 var pb = new PictureBox

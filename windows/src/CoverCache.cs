@@ -7,6 +7,7 @@ using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using System.Threading;
 
 namespace JableTop20Tracker
 {
@@ -22,13 +23,59 @@ namespace JableTop20Tracker
         static readonly Queue<string> CacheOrder = new Queue<string>();
         static int diskWriteCounter = 0;
 
-        static readonly Regex RxDmmSmall = new Regex(@"(p[st])(\.jpg)(?:$|\?)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxDmmSmallEnd = new Regex(@"(p[st])(\.jpg)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxAwsPicsDig = new Regex(@"^https?://awsimgsrc\.dmm\.co\.jp/pics_dig/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxAwsPicsMono = new Regex(@"^https?://awsimgsrc\.dmm\.co\.jp/pics_mono/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxDetailCid = new Regex(@"cid=([a-z0-9_]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxCoverPathCid = new Regex(@"/(?:digital/video|mono/movie/adult|digital/amateur)/([a-z0-9_]+)/", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxCodeParts = new Regex(@"^([A-Z]{2,6})-(\d{2,5})$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxSafeFileName = new Regex(@"^[A-Za-z0-9_-]{3,40}$", RegexOptions.Compiled);
 
         public static string CoversDir
         {
             get { return Path.Combine(Program.BaseDir, "covers"); }
+        }
+
+        public static bool IsPlaceholderCoverUrl(string url)
+        {
+            if (string.IsNullOrWhiteSpace(url)) return true;
+            string low = url.ToLowerInvariant();
+            return low.Contains("no-img")
+                || low.Contains("no_img")
+                || low.Contains("now_printing")
+                || low.Contains("avwiki_logo");
+        }
+
+        /// <summary>
+        /// Normalizes scraped cover URLs (especially AV-Wiki awsimgsrc.dmm.co.jp?f=webp)
+        /// into reliable pics.dmm.co.jp HD JPEG URLs.
+        /// </summary>
+        public static string NormalizeCoverUrl(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw)) return "";
+            string u = raw.Trim();
+            if (u.StartsWith("//")) u = "https:" + u;
+            else if (u.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) u = "https://" + u.Substring(7);
+            if (IsPlaceholderCoverUrl(u)) return "";
+
+            int qIdx = u.IndexOf('?');
+            string noQuery = qIdx >= 0 ? u.Substring(0, qIdx) : u;
+
+            if (RxAwsPicsDig.IsMatch(noQuery))
+            {
+                string rewritten = RxAwsPicsDig.Replace(noQuery, "https://pics.dmm.co.jp/");
+                return RxDmmSmallEnd.Replace(rewritten, "pl$2");
+            }
+            if (RxAwsPicsMono.IsMatch(noQuery))
+            {
+                string rewritten = RxAwsPicsMono.Replace(noQuery, "https://pics.dmm.co.jp/mono/");
+                return RxDmmSmallEnd.Replace(rewritten, "pl$2");
+            }
+            if (noQuery.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0)
+            {
+                return noQuery;
+            }
+            return u;
         }
 
         public static List<string> BuildCandidateUrls(VideoItem it)
@@ -38,46 +85,133 @@ namespace JableTop20Tracker
 
             string raw = (it.CoverUrl ?? "").Trim();
             if (raw.StartsWith("//")) raw = "https:" + raw;
+            else if (raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)) raw = "https://" + raw.Substring(7);
 
-            if (Program.IsSafeHttpUrl(raw))
+            string rawFallback = "";
+            if (Program.IsSafeHttpUrl(raw) && !IsPlaceholderCoverUrl(raw))
             {
-                if (raw.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0 && RxDmmSmall.IsMatch(raw))
+                int qIdx = raw.IndexOf('?');
+                string noQuery = qIdx >= 0 ? raw.Substring(0, qIdx) : raw;
+                bool isAws = noQuery.IndexOf("awsimgsrc.dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0;
+
+                if (RxAwsPicsDig.IsMatch(noQuery))
                 {
-                    string hd = RxDmmSmall.Replace(raw, "pl$2", 1);
-                    if (!list.Contains(hd)) list.Add(hd);
+                    string picsUrl = RxAwsPicsDig.Replace(noQuery, "https://pics.dmm.co.jp/");
+                    AddDmmVariants(list, picsUrl);
                 }
-                if (!list.Contains(raw)) list.Add(raw);
+                else if (RxAwsPicsMono.IsMatch(noQuery))
+                {
+                    string picsUrl = RxAwsPicsMono.Replace(noQuery, "https://pics.dmm.co.jp/mono/");
+                    AddDmmVariants(list, picsUrl);
+                }
+                else if (noQuery.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    AddDmmVariants(list, noQuery);
+                }
+                else
+                {
+                    AddUnique(list, raw);
+                }
+
+                // Keep original URL only as last fallback (never try blocked awsimgsrc before pics.dmm.co.jp)
+                if (!isAws && !list.Contains(raw))
+                    rawFallback = raw;
             }
 
+            // Extract CID from DetailUrl
+            string detailCid = null;
+            bool detailIsDigital = false;
             if (!string.IsNullOrWhiteSpace(it.DetailUrl))
             {
                 var m = RxDetailCid.Match(it.DetailUrl);
                 if (m.Success)
                 {
-                    string cid = m.Groups[1].Value.Trim().ToLowerInvariant();
-                    bool isDigital = it.DetailUrl.IndexOf("/digital/videoa/", StringComparison.OrdinalIgnoreCase) >= 0;
-                    string digPl = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "pl.jpg";
-                    string digPs = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "ps.jpg";
-                    string dvdPl = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "pl.jpg";
-                    string dvdPs = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "ps.jpg";
+                    detailCid = m.Groups[1].Value.Trim().ToLowerInvariant();
+                    detailIsDigital = it.DetailUrl.IndexOf("/digital/videoa/", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
 
-                    if (isDigital)
+            // Also extract CID from CoverUrl path (e.g. AV-Wiki covers have /digital/video/<cid>/)
+            string coverCid = null;
+            bool coverIsDigital = false;
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                var cm = RxCoverPathCid.Match(raw);
+                if (cm.Success)
+                {
+                    coverCid = cm.Groups[1].Value.Trim().ToLowerInvariant();
+                    coverIsDigital = raw.IndexOf("/digital/", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+            }
+
+            if (!string.IsNullOrEmpty(detailCid))
+                AddCidCandidates(list, detailCid, detailIsDigital);
+            if (!string.IsNullOrEmpty(coverCid) && !string.Equals(coverCid, detailCid, StringComparison.OrdinalIgnoreCase))
+                AddCidCandidates(list, coverCid, coverIsDigital);
+
+            // Last-resort CID derivation from video code (e.g. SNOS-525 -> snos00525 / snos525)
+            if (!string.IsNullOrWhiteSpace(it.Code))
+            {
+                var mc = RxCodeParts.Match(it.Code.Trim().ToUpperInvariant());
+                if (mc.Success)
+                {
+                    string pfx = mc.Groups[1].Value.ToLowerInvariant();
+                    string numStr = mc.Groups[2].Value;
+                    int numVal;
+                    if (int.TryParse(numStr, out numVal))
                     {
-                        AddUnique(list, digPl);
-                        AddUnique(list, dvdPl);
-                        AddUnique(list, digPs);
-                        AddUnique(list, dvdPs);
-                    }
-                    else
-                    {
-                        AddUnique(list, dvdPl);
-                        AddUnique(list, digPl);
-                        AddUnique(list, dvdPs);
-                        AddUnique(list, digPs);
+                        string pad5 = pfx + numVal.ToString("D5");
+                        string pad3 = pfx + numVal.ToString("D3");
+                        AddCidCandidates(list, pad5, true);
+                        if (!string.Equals(pad3, pad5, StringComparison.OrdinalIgnoreCase))
+                            AddCidCandidates(list, pad3, false);
                     }
                 }
             }
+
+            if (!string.IsNullOrEmpty(rawFallback))
+                AddUnique(list, rawFallback);
+
             return list;
+        }
+
+        static void AddDmmVariants(List<string> list, string cleanDmmUrl)
+        {
+            if (string.IsNullOrWhiteSpace(cleanDmmUrl)) return;
+            if (RxDmmSmallEnd.IsMatch(cleanDmmUrl))
+            {
+                AddUnique(list, RxDmmSmallEnd.Replace(cleanDmmUrl, "pl$2"));
+                AddUnique(list, RxDmmSmallEnd.Replace(cleanDmmUrl, "ps$2"));
+                AddUnique(list, cleanDmmUrl);
+            }
+            else
+            {
+                AddUnique(list, cleanDmmUrl);
+            }
+        }
+
+        static void AddCidCandidates(List<string> list, string cid, bool preferDigital)
+        {
+            if (string.IsNullOrWhiteSpace(cid)) return;
+            string digPl = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "pl.jpg";
+            string digPs = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "ps.jpg";
+            string dvdPl = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "pl.jpg";
+            string dvdPs = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "ps.jpg";
+
+            if (preferDigital)
+            {
+                AddUnique(list, digPl);
+                AddUnique(list, dvdPl);
+                AddUnique(list, digPs);
+                AddUnique(list, dvdPs);
+            }
+            else
+            {
+                AddUnique(list, dvdPl);
+                AddUnique(list, digPl);
+                AddUnique(list, dvdPs);
+                AddUnique(list, digPs);
+            }
         }
 
         static void AddUnique(List<string> list, string url)
@@ -325,50 +459,78 @@ namespace JableTop20Tracker
 
         static byte[] DownloadImageBytes(string url)
         {
-            try
-            {
-                var req = (HttpWebRequest)WebRequest.Create(url);
-                req.Method = "GET";
-                req.Timeout = 8000;
-                req.ReadWriteTimeout = 8000;
-                req.KeepAlive = true;
-                req.UserAgent = HttpHelper.DefaultUserAgent;
-                req.Accept = "image/jpeg,image/png,image/gif,*/*;q=0.8";
-                if (url.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0)
-                    req.Referer = "https://www.dmm.co.jp/";
-                else if (url.IndexOf("av-wiki.net", StringComparison.OrdinalIgnoreCase) >= 0)
-                    req.Referer = "https://av-wiki.net/";
+            bool isAws = url.IndexOf("awsimgsrc.dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0;
+            int maxAttempts = isAws ? 1 : 2;
+            int timeoutMs = isAws ? 4000 : 12000;
 
-                using (var resp = (HttpWebResponse)req.GetResponse())
+            for (int attempt = 0; attempt < maxAttempts; attempt++)
+            {
+                try
                 {
-                    if ((int)resp.StatusCode < 200 || (int)resp.StatusCode >= 300) return null;
-                    using (var s = resp.GetResponseStream())
-                    using (var ms = new MemoryStream())
+                    var req = (HttpWebRequest)WebRequest.Create(url);
+                    HttpHelper.ApplyNetworkTuning(req);
+                    req.Method = "GET";
+                    req.Timeout = timeoutMs;
+                    req.ReadWriteTimeout = timeoutMs;
+                    req.KeepAlive = true;
+                    req.ServicePoint.Expect100Continue = false;
+                    req.UserAgent = HttpHelper.DefaultUserAgent;
+                    req.Accept = "image/jpeg,image/png,image/gif,*/*;q=0.8";
+                    if (url.IndexOf("dmm.co.jp", StringComparison.OrdinalIgnoreCase) >= 0)
+                        req.Referer = "https://www.dmm.co.jp/";
+                    else if (url.IndexOf("av-wiki.net", StringComparison.OrdinalIgnoreCase) >= 0)
+                        req.Referer = "https://av-wiki.net/";
+
+                    using (var resp = (HttpWebResponse)req.GetResponse())
                     {
-                        if (s == null) return null;
-                        byte[] buf = new byte[16384];
-                        int n;
-                        int total = 0;
-                        const int maxBytes = 8 * 1024 * 1024;
-                        while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                        if ((int)resp.StatusCode < 200 || (int)resp.StatusCode >= 300) return null;
+                        using (var s = resp.GetResponseStream())
+                        using (var ms = new MemoryStream())
                         {
-                            total += n;
-                            if (total > maxBytes) return null;
-                            ms.Write(buf, 0, n);
+                            if (s == null) return null;
+                            byte[] buf = new byte[16384];
+                            int n;
+                            int total = 0;
+                            const int maxBytes = 8 * 1024 * 1024;
+                            while ((n = s.Read(buf, 0, buf.Length)) > 0)
+                            {
+                                total += n;
+                                if (total > maxBytes) return null;
+                                ms.Write(buf, 0, n);
+                            }
+                            return ms.ToArray();
                         }
-                        return ms.ToArray();
                     }
                 }
+                catch (WebException wex)
+                {
+                    bool retryable = false;
+                    using (var r = wex.Response as HttpWebResponse)
+                    {
+                        if (r != null)
+                        {
+                            int sc = (int)r.StatusCode;
+                            if (sc == 404 || sc == 403 || sc == 410) return null;
+                            retryable = sc >= 500 || sc == 429 || sc == 408;
+                        }
+                        else
+                        {
+                            retryable = true;
+                        }
+                    }
+                    if (retryable && attempt + 1 < maxAttempts)
+                    {
+                        Thread.Sleep(250);
+                        continue;
+                    }
+                    return null;
+                }
+                catch
+                {
+                    return null;
+                }
             }
-            catch (WebException wex)
-            {
-                using (var r = wex.Response as HttpWebResponse) { }
-                return null;
-            }
-            catch
-            {
-                return null;
-            }
+            return null;
         }
     }
 }

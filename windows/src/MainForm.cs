@@ -512,7 +512,8 @@ namespace JableTop20Tracker
                 Text = "封面预览（选中左侧任意影片加载高清封面）"
             };
             picDetailCover.Controls.Add(lblCoverHint);
-            picDetailCover.Click += (s, e) => ShowCoverLightbox();
+            picDetailCover.Click += (s, e) => OnCoverClicked();
+            lblCoverHint.Click += (s, e) => OnCoverClicked();
             coverFrame.Controls.Add(picDetailCover);
 
             detailInfoHeader = new Panel
@@ -1201,7 +1202,9 @@ namespace JableTop20Tracker
                     }
                     else
                     {
-                        SetDetailCoverBitmap(null, "封面加载失败");
+                        SetDetailCoverBitmap(null, "封面加载失败（点击重试）");
+                        lblCoverHint.Cursor = Cursors.Hand;
+                        picDetailCover.Cursor = Cursors.Hand;
                     }
                 });
             });
@@ -1225,6 +1228,21 @@ namespace JableTop20Tracker
                 lblCoverHint.Text = hintText ?? "";
                 lblCoverHint.Visible = true;
                 picDetailCover.Cursor = Cursors.Default;
+            }
+        }
+
+        void OnCoverClicked()
+        {
+            if (picDetailCover != null && picDetailCover.Image != null && currentCoverBytes != null && currentCoverBytes.Length > 0)
+            {
+                ShowCoverLightbox();
+                return;
+            }
+            var it = SelectedItem();
+            if (it != null && lblCoverHint != null && lblCoverHint.Text != null && lblCoverHint.Text.IndexOf("失败", StringComparison.Ordinal) >= 0)
+            {
+                currentCoverKey = "";
+                UpdateDetailCover(it);
             }
         }
 

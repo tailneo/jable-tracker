@@ -39,6 +39,7 @@ public class ActressSuggester {
     }
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(5, TimeUnit.SECONDS)
             .readTimeout(6, TimeUnit.SECONDS)
             .followRedirects(true)

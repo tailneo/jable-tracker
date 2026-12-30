@@ -165,7 +165,7 @@ public class VideoAdapter extends ListAdapter<Models.VideoItem, VideoAdapter.VH>
         boolean canFollow = it.isRookie && !actressDisplay.isEmpty() && !"潜力新人".equals(actressDisplay);
         h.btnFollowRookie.setVisibility(canFollow ? View.VISIBLE : View.GONE);
 
-        CoverLoader.load(h.ivCover, it.coverUrl);
+        CoverLoader.load(h.ivCover, it);
 
         h.cardCover.setOnClickListener(v -> listener.onPreviewCover(it));
         h.itemView.setOnClickListener(v -> listener.onOpenDetailSheet(it));

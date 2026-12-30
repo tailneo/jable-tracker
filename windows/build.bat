@@ -9,7 +9,7 @@ if not exist "%CSC%" (
 )
 
 set "VER=%~1"
-if "%VER%"=="" set "VER=1.6.0"
+if "%VER%"=="" set "VER=1.6.1"
 if /i "%VER:~0,1%"=="v" set "VER=%VER:~1%"
 
 set "OUT_EXE=%~dp0JableTracker-v%VER%.exe"

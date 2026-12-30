@@ -20,6 +20,7 @@ import okhttp3.Response;
 public class WeChatPusher {
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .build();

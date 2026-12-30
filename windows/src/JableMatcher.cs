@@ -337,24 +337,54 @@ namespace JableTop20Tracker
         {
             var slugs = new List<string>();
             if (string.IsNullOrWhiteSpace(text)) return slugs;
-            string decoded = DecodeRedirectUrl(text);
 
-            foreach (Match m in RxJableVideoUrl.Matches(decoded))
+            string unescapedHtml = WebUtility.HtmlDecode(text);
+            var scanTargets = new List<string> { unescapedHtml };
+
+            // Decode ALL embedded Bing u=a1... Base64 redirect parameters (not just the first!)
+            foreach (Match mU in RxBingUParam.Matches(unescapedHtml))
             {
-                string sl = m.Groups[1].Value.Trim().TrimEnd('-', '_').ToLowerInvariant();
-                if (!string.IsNullOrEmpty(sl) && !slugs.Contains(sl)) slugs.Add(sl);
+                try
+                {
+                    string b64 = mU.Groups[1].Value.Substring(2).Replace('-', '+').Replace('_', '/');
+                    int mod = b64.Length % 4;
+                    if (mod > 0) b64 += new string('=', 4 - mod);
+                    string dec = Encoding.UTF8.GetString(Convert.FromBase64String(b64));
+                    if (Program.IsSafeHttpUrl(dec)) scanTargets.Add(dec);
+                }
+                catch { }
             }
-            foreach (Match m in RxJableEncodedUrl.Matches(decoded))
+
+            // Decode ALL embedded DDG uddg=... redirect parameters
+            foreach (Match mDdg in RxDdgUddg.Matches(unescapedHtml))
             {
-                string sl = m.Groups[1].Value.Trim();
-                try { sl = Uri.UnescapeDataString(sl); } catch { }
-                sl = sl.Trim().TrimEnd('-', '_').ToLowerInvariant();
-                if (!string.IsNullOrEmpty(sl) && !slugs.Contains(sl)) slugs.Add(sl);
+                try
+                {
+                    string dec = Uri.UnescapeDataString(mDdg.Groups[1].Value);
+                    if (Program.IsSafeHttpUrl(dec)) scanTargets.Add(dec);
+                }
+                catch { }
             }
-            foreach (Match m in RxJableBarePath.Matches(decoded))
+
+            foreach (string target in scanTargets)
             {
-                string sl = m.Groups[1].Value.Trim().TrimEnd('-', '_').ToLowerInvariant();
-                if (!string.IsNullOrEmpty(sl) && !slugs.Contains(sl)) slugs.Add(sl);
+                foreach (Match m in RxJableVideoUrl.Matches(target))
+                {
+                    string sl = m.Groups[1].Value.Trim().TrimEnd('-', '_').ToLowerInvariant();
+                    if (!string.IsNullOrEmpty(sl) && !slugs.Contains(sl)) slugs.Add(sl);
+                }
+                foreach (Match m in RxJableEncodedUrl.Matches(target))
+                {
+                    string sl = m.Groups[1].Value.Trim();
+                    try { sl = Uri.UnescapeDataString(sl); } catch { }
+                    sl = sl.Trim().TrimEnd('-', '_').ToLowerInvariant();
+                    if (!string.IsNullOrEmpty(sl) && !slugs.Contains(sl)) slugs.Add(sl);
+                }
+                foreach (Match m in RxJableBarePath.Matches(target))
+                {
+                    string sl = m.Groups[1].Value.Trim().TrimEnd('-', '_').ToLowerInvariant();
+                    if (!string.IsNullOrEmpty(sl) && !slugs.Contains(sl)) slugs.Add(sl);
+                }
             }
             return slugs;
         }
@@ -488,6 +518,8 @@ namespace JableTop20Tracker
             rawItemCount = 0;
             if (string.IsNullOrEmpty(html)) return hits;
 
+            var seenSlugs = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
             foreach (Match m in RxBingAlgo.Matches(html))
             {
                 rawItemCount++;
@@ -504,7 +536,7 @@ namespace JableTop20Tracker
                 string desc = RxBingP.Match(block).Success ? CleanJableSnippet(RxBingP.Match(block).Groups[1].Value) : "";
 
                 string slug = ExtractJableSlug(href) ?? ExtractJableSlug(cite) ?? ExtractJableSlug(block);
-                if (!string.IsNullOrEmpty(slug))
+                if (!string.IsNullOrEmpty(slug) && seenSlugs.Add(slug))
                 {
                     hits.Add(new SearchHit
                     {
@@ -512,6 +544,21 @@ namespace JableTop20Tracker
                         Url = "https://jable.tv/videos/" + slug + "/",
                         Title = title,
                         Snippet = desc
+                    });
+                }
+            }
+
+            // Full-page fallback scan (handles nested <li> inside b_algo or Bing markup changes)
+            foreach (var slug in ExtractAllJableSlugs(html))
+            {
+                if (seenSlugs.Add(slug))
+                {
+                    hits.Add(new SearchHit
+                    {
+                        Slug = slug,
+                        Url = "https://jable.tv/videos/" + slug + "/",
+                        Title = "",
+                        Snippet = ""
                     });
                 }
             }
@@ -622,6 +669,7 @@ namespace JableTop20Tracker
                 var js = new JavaScriptSerializer();
                 string payload = js.Serialize(new { q = query, num = 10, gl = "us", hl = "zh-tw" });
                 var req = (HttpWebRequest)WebRequest.Create("https://google.serper.dev/search");
+                HttpHelper.ApplyNetworkTuning(req);
                 req.Method = "POST";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -697,6 +745,7 @@ namespace JableTop20Tracker
             {
                 string url = "https://api.search.brave.com/res/v1/web/search?q=" + Uri.EscapeDataString(query) + "&safesearch=off&count=10";
                 var req = (HttpWebRequest)WebRequest.Create(url);
+                HttpHelper.ApplyNetworkTuning(req);
                 req.Method = "GET";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -817,41 +866,115 @@ namespace JableTop20Tracker
                 }
                 else if (engine == SearchEngineKind.BingRss)
                 {
+                    string bingCookie = "SRCHHPGUSR=SRCHLANG=en&ADLT=OFF&NRSLT=20; _EDGE_S=mkt=en-us&F=1";
                     string xml = HttpHelper.GetWithMeta(
-                        "https://www.bing.com/search?format=rss&adlt=off&ensearch=1&cc=US&setlang=en&q=" + encQ,
-                        "SRCHHPGUSR=ADLT=OFF",
+                        "https://www.bing.com/search?format=rss&adlt=off&mkt=en-US&ensearch=1&cc=US&setlang=en&q=" + encQ,
+                        bingCookie,
                         timeoutMs,
                         ct,
                         out finalHost,
                         out statusCode,
-                        null,
+                        "en-US,en;q=0.9",
                         null,
                         0);
-                    if (!string.IsNullOrEmpty(xml) && xml.IndexOf("<channel", StringComparison.OrdinalIgnoreCase) >= 0)
+                    bool isCn = !string.IsNullOrEmpty(finalHost) && finalHost.StartsWith("cn.", StringComparison.OrdinalIgnoreCase);
+                    if (!isCn && !string.IsNullOrEmpty(xml) && xml.IndexOf("<channel", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
+                        var parsed = ParseBingRss(xml, out rawCnt);
                         engineOk = true;
-                        return ParseBingRss(xml, out rawCnt);
+                        return parsed;
                     }
-                    errMsg = "非 RSS 响应";
+                    // Fallback to global.bing.com when www.bing.com redirects to cn.bing.com
+                    if (isCn && !ct.IsCancellationRequested)
+                    {
+                        string gHost;
+                        int gSc;
+                        string gXml = HttpHelper.GetWithMeta(
+                            "https://global.bing.com/search?format=rss&adlt=off&mkt=en-US&ensearch=1&cc=US&setlang=en&q=" + encQ,
+                            bingCookie,
+                            timeoutMs,
+                            ct,
+                            out gHost,
+                            out gSc,
+                            "en-US,en;q=0.9",
+                            null,
+                            0);
+                        if (!string.IsNullOrEmpty(gXml) && gXml.IndexOf("<channel", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            int gRaw;
+                            var gHits = ParseBingRss(gXml, out gRaw);
+                            if (gHits.Count > 0)
+                            {
+                                finalHost = gHost;
+                                statusCode = gSc;
+                                rawCnt = gRaw;
+                                engineOk = true;
+                                return gHits;
+                            }
+                        }
+                        errMsg = "代理将 bing.com 分流直连至国内版 cn.bing.com（屏蔽成人域）";
+                    }
+                    else
+                    {
+                        errMsg = "非 RSS 响应";
+                    }
                 }
                 else if (engine == SearchEngineKind.BingHtml)
                 {
+                    string bingCookie = "SRCHHPGUSR=SRCHLANG=en&ADLT=OFF&NRSLT=20; _EDGE_S=mkt=en-us&F=1";
                     string html = HttpHelper.GetWithMeta(
-                        "https://www.bing.com/search?adlt=off&ensearch=1&cc=US&setlang=en&q=" + encQ,
-                        "SRCHHPGUSR=ADLT=OFF",
+                        "https://www.bing.com/search?adlt=off&mkt=en-US&ensearch=1&cc=US&setlang=en&q=" + encQ,
+                        bingCookie,
                         timeoutMs,
                         ct,
                         out finalHost,
                         out statusCode,
-                        null,
+                        "en-US,en;q=0.9",
                         null,
                         0);
-                    if (!string.IsNullOrEmpty(html) && html.IndexOf("bing", StringComparison.OrdinalIgnoreCase) >= 0)
+                    bool isCn = (!string.IsNullOrEmpty(finalHost) && finalHost.StartsWith("cn.", StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrEmpty(html) && html.IndexOf("beian.miit.gov.cn", StringComparison.OrdinalIgnoreCase) >= 0);
+                    if (!isCn && !string.IsNullOrEmpty(html) && html.IndexOf("bing", StringComparison.OrdinalIgnoreCase) >= 0)
                     {
+                        var parsed = ParseBingHtml(html, out rawCnt);
                         engineOk = true;
-                        return ParseBingHtml(html, out rawCnt);
+                        return parsed;
                     }
-                    errMsg = "非 Bing 页面";
+                    // Fallback to global.bing.com when www.bing.com redirects to cn.bing.com
+                    if (isCn && !ct.IsCancellationRequested)
+                    {
+                        string gHost;
+                        int gSc;
+                        string gHtml = HttpHelper.GetWithMeta(
+                            "https://global.bing.com/search?adlt=off&mkt=en-US&ensearch=1&cc=US&setlang=en&q=" + encQ,
+                            bingCookie,
+                            timeoutMs,
+                            ct,
+                            out gHost,
+                            out gSc,
+                            "en-US,en;q=0.9",
+                            null,
+                            0);
+                        if (!string.IsNullOrEmpty(gHtml) && gHtml.IndexOf("bing", StringComparison.OrdinalIgnoreCase) >= 0
+                            && gHtml.IndexOf("beian.miit.gov.cn", StringComparison.OrdinalIgnoreCase) < 0)
+                        {
+                            int gRaw;
+                            var gHits = ParseBingHtml(gHtml, out gRaw);
+                            if (gHits.Count > 0)
+                            {
+                                finalHost = gHost;
+                                statusCode = gSc;
+                                rawCnt = gRaw;
+                                engineOk = true;
+                                return gHits;
+                            }
+                        }
+                        errMsg = "代理将 bing.com 分流直连至国内版 cn.bing.com（屏蔽成人域）";
+                    }
+                    else
+                    {
+                        errMsg = "非 Bing 页面";
+                    }
                 }
                 else
                 {

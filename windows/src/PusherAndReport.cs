@@ -134,6 +134,7 @@ namespace JableTop20Tracker
             try
             {
                 var req = (HttpWebRequest)WebRequest.Create(url);
+                HttpHelper.ApplyNetworkTuning(req);
                 req.Method = "POST";
                 req.Timeout = 12000;
                 req.ReadWriteTimeout = 12000;

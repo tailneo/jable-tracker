@@ -194,6 +194,7 @@ namespace JableTop20Tracker
 
             string apiUrl = "https://api.github.com/repos/" + cleanRepo + "/releases/latest";
             var req = (HttpWebRequest)WebRequest.Create(apiUrl);
+            HttpHelper.ApplyNetworkTuning(req);
             req.Method = "GET";
             req.Timeout = 12000;
             req.ReadWriteTimeout = 15000;
@@ -584,6 +585,7 @@ namespace JableTop20Tracker
             if (usePrivateApi)
             {
                 var req1 = (HttpWebRequest)WebRequest.Create(downloadUrl);
+                HttpHelper.ApplyNetworkTuning(req1);
                 req1.Method = "GET";
                 req1.Timeout = 15000;
                 req1.ReadWriteTimeout = 30000;
@@ -620,6 +622,7 @@ namespace JableTop20Tracker
         static void StreamDownloadToFile(string url, string bearerToken, long expectedSize, string destPath, CancellationToken ct, Action<long, long> onProgress)
         {
             var req = (HttpWebRequest)WebRequest.Create(url);
+            HttpHelper.ApplyNetworkTuning(req);
             req.Method = "GET";
             req.Timeout = 20000;
             req.ReadWriteTimeout = 30000;

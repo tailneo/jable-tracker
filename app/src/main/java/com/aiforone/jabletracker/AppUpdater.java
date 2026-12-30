@@ -68,6 +68,7 @@ public class AppUpdater {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .followRedirects(true)

@@ -251,7 +251,7 @@ namespace JableTop20Tracker
                 var cbo = new ComboBox { Dock = DockStyle.Fill, DropDownStyle = ComboBoxStyle.DropDownList, Margin = UiScale.P(0, 4, 0, 8) };
                 cbo.Items.AddRange(new object[]
                 {
-                    "自动免费索引 (Yahoo Japan / Bing国际版 / DuckDuckGo Lite)",
+                    "自动免费多引擎 (首选 Yahoo Japan / 自动回退 Bing国际版 & DDG Lite)",
                     "Serper.dev Google 搜索 API（免费 2500 次，异常时自动降级免费引擎）",
                     "Brave Search API（每月免费 2000 次，异常时自动降级免费引擎）"
                 });
@@ -266,8 +266,8 @@ namespace JableTop20Tracker
                     AutoSize = true,
                     Tag = "muted",
                     Margin = UiScale.P(0, 2, 0, 8),
-                    Text = "v1.6.0 已内置 Yahoo Japan（Google 索引），配合 Bing 国际版与 DuckDuckGo Lite 自动择优；\n" +
-                           "若配置了 Serper / Brave API 且额度耗尽或报错，也会自动降级到健康的免费公开引擎。"
+                    Text = "v1.6.1 已内置 IPv4 优先防污染链路：默认首选 Yahoo Japan（Google 索引），自动回退 Bing 国际版（含 global.bing.com）与 DDG Lite；\n" +
+                           "若代理规则将 bing.com 设为直连，Bing 会跳转国内版并被自动跳过；也可填免费 Serper / Brave API（失败自动降级）。"
                 };
 
                 // Cache management box

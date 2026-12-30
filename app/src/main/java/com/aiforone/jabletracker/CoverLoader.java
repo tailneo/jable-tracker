@@ -12,20 +12,27 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 
 /**
- * HD Cover Loader with DMM ps/pt -> pl.jpg upgrade + fallback, Referer header,
- * memory LruCache, 50MB disk cache under cacheDir/covers/, and inSampleSize downsampling.
+ * HD Cover Loader with:
+ * - awsimgsrc.dmm.co.jp/pics_dig/ -> pics.dmm.co.jp/ rewrite & query stripping (fixes ?f=webp & blocked host)
+ * - DMM ps/pt -> HD pl.jpg upgrade with multi-candidate fallback (DetailUrl CID, CoverUrl CID, Code CID)
+ * - IPv4-first DNS (fixes Clash/TUN Fake-IP IPv6 leaks) + Referer header + transient retry
+ * - Memory LruCache + 50MB disk cache under cacheDir/covers/ + inSampleSize downsampling
  */
 public class CoverLoader {
 
@@ -38,6 +45,13 @@ public class CoverLoader {
     private static final int THUMB_MAX_W = 480;
     private static final int THUMB_MAX_H = 340;
     private static final int HD_MAX_DIM = 1920;
+
+    private static final Pattern RX_DMM_SMALL_END = Pattern.compile("(p[st])(\\.jpg)$", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_AWS_PICS_DIG = Pattern.compile("^https?://awsimgsrc\\.dmm\\.co\\.jp/pics_dig/", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_AWS_PICS_MONO = Pattern.compile("^https?://awsimgsrc\\.dmm\\.co\\.jp/pics_mono/", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_DETAIL_CID = Pattern.compile("cid=([a-z0-9_]+)", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_COVER_PATH_CID = Pattern.compile("/(?:digital/video|mono/movie/adult|digital/amateur)/([a-z0-9_]+)/", Pattern.CASE_INSENSITIVE);
+    private static final Pattern RX_CODE_PARTS = Pattern.compile("^([A-Z]{2,6})-(\\d{2,5})$", Pattern.CASE_INSENSITIVE);
 
     private static final int MEM_CACHE_KB = (int) Math.min(24 * 1024L,
             Math.max(8 * 1024L, Runtime.getRuntime().maxMemory() / 1024L / 8L));
@@ -55,6 +69,7 @@ public class CoverLoader {
     private static final Object DISK_TRIM_LOCK = new Object();
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -62,39 +77,215 @@ public class CoverLoader {
 
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+    public static boolean isPlaceholderCoverUrl(String url) {
+        if (url == null) return true;
+        String low = url.trim().toLowerCase(Locale.US);
+        if (low.isEmpty()) return true;
+        return low.contains("no-img")
+                || low.contains("no_img")
+                || low.contains("now_printing")
+                || low.contains("avwiki_logo");
+    }
+
     /**
-     * Upgrades DMM thumbnail ps.jpg / pt.jpg to HD pl.jpg.
+     * Normalizes scraped cover URLs (especially AV-Wiki awsimgsrc.dmm.co.jp?f=webp)
+     * into reliable pics.dmm.co.jp HD JPEG URLs.
      */
-    public static String toHdUrl(String url) {
-        if (url == null) return "";
-        String u = url.trim();
+    public static String normalizeCoverUrl(String raw) {
+        if (raw == null) return "";
+        String u = raw.trim();
         if (u.isEmpty()) return "";
         if (u.startsWith("//")) u = "https:" + u;
         else if (u.startsWith("http://")) u = "https://" + u.substring(7);
-        String lower = u.toLowerCase(Locale.US);
-        if (lower.contains("dmm.co.jp")) {
-            if (lower.endsWith("ps.jpg")) {
-                return u.substring(0, u.length() - 6) + "pl.jpg";
-            }
-            if (lower.endsWith("pt.jpg")) {
-                return u.substring(0, u.length() - 6) + "pl.jpg";
-            }
+        if (isPlaceholderCoverUrl(u)) return "";
+
+        int qIdx = u.indexOf('?');
+        String noQuery = qIdx >= 0 ? u.substring(0, qIdx) : u;
+
+        Matcher mDig = RX_AWS_PICS_DIG.matcher(noQuery);
+        if (mDig.find()) {
+            String rewritten = mDig.replaceFirst("https://pics.dmm.co.jp/");
+            return RX_DMM_SMALL_END.matcher(rewritten).replaceFirst("pl$2");
+        }
+        Matcher mMono = RX_AWS_PICS_MONO.matcher(noQuery);
+        if (mMono.find()) {
+            String rewritten = mMono.replaceFirst("https://pics.dmm.co.jp/mono/");
+            return RX_DMM_SMALL_END.matcher(rewritten).replaceFirst("pl$2");
+        }
+        if (noQuery.toLowerCase(Locale.US).contains("dmm.co.jp")) {
+            return noQuery;
         }
         return u;
     }
 
     /**
-     * Loads downsampled HD cover for RecyclerView list thumbnails (OOM-safe).
+     * Upgrades DMM thumbnail ps.jpg / pt.jpg (including awsimgsrc?w=90&f=webp) to reliable pics.dmm.co.jp pl.jpg.
      */
+    public static String toHdUrl(String url) {
+        String norm = normalizeCoverUrl(url);
+        if (norm.isEmpty()) return "";
+        if (norm.toLowerCase(Locale.US).contains("dmm.co.jp")) {
+            return RX_DMM_SMALL_END.matcher(norm).replaceFirst("pl$2");
+        }
+        return norm;
+    }
+
+    public static List<String> buildCandidateUrls(Models.VideoItem item) {
+        if (item == null) return new ArrayList<>();
+        return buildCandidateUrls(item.coverUrl, item.detailUrl, item.code);
+    }
+
+    public static List<String> buildCandidateUrls(String origUrl, String detailUrl, String code) {
+        List<String> list = new ArrayList<>();
+        String raw = origUrl != null ? origUrl.trim() : "";
+        if (raw.startsWith("//")) raw = "https:" + raw;
+        else if (raw.startsWith("http://")) raw = "https://" + raw.substring(7);
+
+        String rawFallback = "";
+        if (!raw.isEmpty() && !isPlaceholderCoverUrl(raw)
+                && (raw.startsWith("https://") || raw.startsWith("http://"))) {
+            int qIdx = raw.indexOf('?');
+            String noQuery = qIdx >= 0 ? raw.substring(0, qIdx) : raw;
+            String lowNoQuery = noQuery.toLowerCase(Locale.US);
+            boolean isAws = lowNoQuery.contains("awsimgsrc.dmm.co.jp");
+
+            Matcher mDig = RX_AWS_PICS_DIG.matcher(noQuery);
+            Matcher mMono = RX_AWS_PICS_MONO.matcher(noQuery);
+            if (mDig.find()) {
+                addDmmVariants(list, mDig.replaceFirst("https://pics.dmm.co.jp/"));
+            } else if (mMono.find()) {
+                addDmmVariants(list, mMono.replaceFirst("https://pics.dmm.co.jp/mono/"));
+            } else if (lowNoQuery.contains("dmm.co.jp")) {
+                addDmmVariants(list, noQuery);
+            } else {
+                addUnique(list, raw);
+            }
+
+            if (!isAws && !list.contains(raw)) {
+                rawFallback = raw;
+            }
+        }
+
+        // Extract CID from detailUrl
+        String detailCid = null;
+        boolean detailIsDigital = false;
+        if (detailUrl != null && !detailUrl.trim().isEmpty()) {
+            Matcher dm = RX_DETAIL_CID.matcher(detailUrl);
+            if (dm.find()) {
+                detailCid = dm.group(1).trim().toLowerCase(Locale.US);
+                detailIsDigital = detailUrl.toLowerCase(Locale.US).contains("/digital/videoa/");
+            }
+        }
+
+        // Extract CID from coverUrl path
+        String coverCid = null;
+        boolean coverIsDigital = false;
+        if (!raw.isEmpty()) {
+            Matcher cm = RX_COVER_PATH_CID.matcher(raw);
+            if (cm.find()) {
+                coverCid = cm.group(1).trim().toLowerCase(Locale.US);
+                coverIsDigital = raw.toLowerCase(Locale.US).contains("/digital/");
+            }
+        }
+
+        if (detailCid != null && !detailCid.isEmpty()) {
+            addCidCandidates(list, detailCid, detailIsDigital);
+        }
+        if (coverCid != null && !coverCid.isEmpty() && !coverCid.equalsIgnoreCase(detailCid)) {
+            addCidCandidates(list, coverCid, coverIsDigital);
+        }
+
+        // Last-resort CID derivation from video code (e.g. SNOS-525 -> snos00525 / snos525)
+        if (code != null && !code.trim().isEmpty()) {
+            Matcher mc = RX_CODE_PARTS.matcher(code.trim().toUpperCase(Locale.US));
+            if (mc.matches()) {
+                String pfx = mc.group(1).toLowerCase(Locale.US);
+                try {
+                    int numVal = Integer.parseInt(mc.group(2));
+                    String pad5 = String.format(Locale.US, "%s%05d", pfx, numVal);
+                    String pad3 = String.format(Locale.US, "%s%03d", pfx, numVal);
+                    addCidCandidates(list, pad5, true);
+                    if (!pad3.equals(pad5)) {
+                        addCidCandidates(list, pad3, false);
+                    }
+                } catch (NumberFormatException ignored) {
+                }
+            }
+        }
+
+        if (!rawFallback.isEmpty()) {
+            addUnique(list, rawFallback);
+        }
+        return list;
+    }
+
+    private static void addDmmVariants(List<String> list, String cleanDmmUrl) {
+        if (cleanDmmUrl == null || cleanDmmUrl.isEmpty()) return;
+        if (RX_DMM_SMALL_END.matcher(cleanDmmUrl).find()) {
+            addUnique(list, RX_DMM_SMALL_END.matcher(cleanDmmUrl).replaceFirst("pl$2"));
+            addUnique(list, RX_DMM_SMALL_END.matcher(cleanDmmUrl).replaceFirst("ps$2"));
+            addUnique(list, cleanDmmUrl);
+        } else {
+            addUnique(list, cleanDmmUrl);
+        }
+    }
+
+    private static void addCidCandidates(List<String> list, String cid, boolean preferDigital) {
+        if (cid == null || cid.isEmpty()) return;
+        String digPl = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "pl.jpg";
+        String digPs = "https://pics.dmm.co.jp/digital/video/" + cid + "/" + cid + "ps.jpg";
+        String dvdPl = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "pl.jpg";
+        String dvdPs = "https://pics.dmm.co.jp/mono/movie/adult/" + cid + "/" + cid + "ps.jpg";
+        if (preferDigital) {
+            addUnique(list, digPl);
+            addUnique(list, dvdPl);
+            addUnique(list, digPs);
+            addUnique(list, dvdPs);
+        } else {
+            addUnique(list, dvdPl);
+            addUnique(list, digPl);
+            addUnique(list, dvdPs);
+            addUnique(list, digPs);
+        }
+    }
+
+    private static void addUnique(List<String> list, String url) {
+        if (url != null && !url.isEmpty() && !list.contains(url)) {
+            list.add(url);
+        }
+    }
+
+    private static String cacheTagFor(Models.VideoItem item) {
+        if (item == null) return "";
+        String code = item.getSafeCode();
+        if (!code.isEmpty()) return "code:" + code;
+        return item.coverUrl != null ? item.coverUrl.trim() : "";
+    }
+
+    /**
+     * Loads downsampled HD cover for RecyclerView list thumbnails (OOM-safe) with full item fallback.
+     */
+    public static void load(ImageView iv, Models.VideoItem item) {
+        if (iv == null) return;
+        final String tag = cacheTagFor(item);
+        final List<String> candidates = buildCandidateUrls(item);
+        loadInternal(iv, tag, candidates);
+    }
+
     public static void load(ImageView iv, String url) {
         if (iv == null) return;
         final String cleanUrl = url != null ? url.trim() : "";
-        iv.setTag(cleanUrl);
-        if (cleanUrl.isEmpty()) {
+        final List<String> candidates = buildCandidateUrls(cleanUrl, null, null);
+        loadInternal(iv, cleanUrl, candidates);
+    }
+
+    private static void loadInternal(ImageView iv, String tag, List<String> candidates) {
+        iv.setTag(tag);
+        if (tag.isEmpty() || candidates.isEmpty()) {
             iv.setImageDrawable(null);
             return;
         }
-        final String memKey = "thumb:" + cleanUrl;
+        final String memKey = "thumb:" + tag;
         Bitmap cached = MEM_CACHE.get(memKey);
         if (cached != null && !cached.isRecycled()) {
             iv.setImageBitmap(cached);
@@ -104,11 +295,11 @@ public class CoverLoader {
         final Context appCtx = iv.getContext().getApplicationContext();
 
         EXEC.execute(() -> {
-            Bitmap bmp = fetchAndDecode(appCtx, cleanUrl, THUMB_MAX_W, THUMB_MAX_H);
+            Bitmap bmp = fetchAndDecodeCandidates(appCtx, candidates, THUMB_MAX_W, THUMB_MAX_H);
             if (bmp != null) {
                 MEM_CACHE.put(memKey, bmp);
                 MAIN.post(() -> {
-                    if (cleanUrl.equals(iv.getTag())) {
+                    if (tag.equals(iv.getTag())) {
                         iv.setImageBitmap(bmp);
                     }
                 });
@@ -117,17 +308,28 @@ public class CoverLoader {
     }
 
     /**
-     * Loads full-resolution HD cover (upgraded to pl.jpg with fallback) for Detail sheet & Fullscreen viewer.
+     * Loads full-resolution HD cover for Detail sheet & Fullscreen viewer using full VideoItem candidates.
      */
+    public static void loadFullHd(Context ctx, ImageView iv, Models.VideoItem item, Callback cb) {
+        final String tag = cacheTagFor(item);
+        final List<String> candidates = buildCandidateUrls(item);
+        loadFullHdInternal(ctx, iv, tag, candidates, cb);
+    }
+
     public static void loadFullHd(Context ctx, ImageView iv, String url, Callback cb) {
         final String cleanUrl = url != null ? url.trim() : "";
-        if (iv != null) iv.setTag(cleanUrl);
-        if (cleanUrl.isEmpty()) {
+        final List<String> candidates = buildCandidateUrls(cleanUrl, null, null);
+        loadFullHdInternal(ctx, iv, cleanUrl, candidates, cb);
+    }
+
+    private static void loadFullHdInternal(Context ctx, ImageView iv, String tag, List<String> candidates, Callback cb) {
+        if (iv != null) iv.setTag(tag);
+        if (tag.isEmpty() || candidates.isEmpty()) {
             if (iv != null) iv.setImageDrawable(null);
             if (cb != null) MAIN.post(() -> cb.onLoaded(false, null));
             return;
         }
-        final String memKey = "hd:" + cleanUrl;
+        final String memKey = "hd:" + tag;
         Bitmap cached = MEM_CACHE.get(memKey);
         if (cached != null && !cached.isRecycled()) {
             if (iv != null) iv.setImageBitmap(cached);
@@ -137,12 +339,12 @@ public class CoverLoader {
         final Context appCtx = ctx.getApplicationContext();
 
         EXEC.execute(() -> {
-            Bitmap bmp = fetchAndDecode(appCtx, cleanUrl, HD_MAX_DIM, HD_MAX_DIM);
+            Bitmap bmp = fetchAndDecodeCandidates(appCtx, candidates, HD_MAX_DIM, HD_MAX_DIM);
             if (bmp != null) {
                 MEM_CACHE.put(memKey, bmp);
             }
             MAIN.post(() -> {
-                if (iv != null && cleanUrl.equals(iv.getTag()) && bmp != null) {
+                if (iv != null && tag.equals(iv.getTag()) && bmp != null) {
                     iv.setImageBitmap(bmp);
                 }
                 if (cb != null) {
@@ -152,62 +354,79 @@ public class CoverLoader {
         });
     }
 
-    private static Bitmap fetchAndDecode(Context appCtx, String origUrl, int maxW, int maxH) {
-        String hdUrl = toHdUrl(origUrl);
-        boolean hasSeparateHd = !hdUrl.equals(origUrl);
-
-        // 1. Check disk cache for HD url first, then original url
-        File hdFile = getDiskFile(appCtx, hdUrl);
-        if (hdFile != null && hdFile.exists() && hdFile.length() > 100) {
-            hdFile.setLastModified(System.currentTimeMillis());
-            Bitmap b = decodeSampledFile(hdFile, maxW, maxH);
-            if (b != null) return b;
-            hdFile.delete();
-        }
-        if (hasSeparateHd) {
-            File origFile = getDiskFile(appCtx, origUrl);
-            if (origFile != null && origFile.exists() && origFile.length() > 100) {
-                origFile.setLastModified(System.currentTimeMillis());
-                Bitmap b = decodeSampledFile(origFile, maxW, maxH);
+    private static Bitmap fetchAndDecodeCandidates(Context appCtx, List<String> candidates, int maxW, int maxH) {
+        // 1. Check disk cache across candidates first (zero network latency)
+        for (String url : candidates) {
+            File f = getDiskFile(appCtx, url);
+            if (f != null && f.exists() && f.length() > 100) {
+                f.setLastModified(System.currentTimeMillis());
+                Bitmap b = decodeSampledFile(f, maxW, maxH);
                 if (b != null) return b;
-                origFile.delete();
+                f.delete();
             }
         }
 
-        // 2. Download HD url first; fallback to original url on 404 or error
-        byte[] bytes = downloadBytes(hdUrl);
-        File targetFile = hdFile;
-        if ((bytes == null || bytes.length < 100) && hasSeparateHd) {
-            bytes = downloadBytes(origUrl);
-            targetFile = getDiskFile(appCtx, origUrl);
+        // 2. Download from ordered candidates (pics.dmm.co.jp HD first)
+        for (String url : candidates) {
+            byte[] bytes = downloadBytes(url);
+            if (bytes == null || bytes.length < 100) continue;
+            Bitmap bmp = decodeSampledBytes(bytes, maxW, maxH);
+            if (bmp != null && bmp.getWidth() > 16 && bmp.getHeight() > 16) {
+                File target = getDiskFile(appCtx, url);
+                if (target != null) {
+                    writeDiskFile(appCtx, target, bytes);
+                }
+                return bmp;
+            }
         }
-        if (bytes == null || bytes.length < 100) return null;
-
-        // 3. Persist to disk cache atomically
-        if (targetFile != null) {
-            writeDiskFile(appCtx, targetFile, bytes);
-        }
-
-        return decodeSampledBytes(bytes, maxW, maxH);
+        return null;
     }
 
     private static byte[] downloadBytes(String url) {
         if (url == null || url.isEmpty()) return null;
         String safeUrl = url.startsWith("http://") ? ("https://" + url.substring(7)) : url;
+        String lower = safeUrl.toLowerCase(Locale.US);
+        boolean isAws = lower.contains("awsimgsrc.dmm.co.jp");
+        int maxAttempts = isAws ? 1 : 2;
+
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            try {
+                Request.Builder rb = new Request.Builder()
+                        .url(safeUrl)
+                        .header("User-Agent", UA)
+                        .header("Accept", "image/jpeg,image/png,image/webp,image/*,*/*;q=0.8");
+                if (lower.contains("dmm.co.jp")) {
+                    rb.header("Referer", "https://www.dmm.co.jp/");
+                } else if (lower.contains("av-wiki.net")) {
+                    rb.header("Referer", "https://av-wiki.net/");
+                }
+                try (Response resp = HTTP.newCall(rb.build()).execute()) {
+                    int sc = resp.code();
+                    if (sc == 404 || sc == 403 || sc == 410) return null;
+                    if (!resp.isSuccessful() || resp.body() == null) {
+                        if (attempt + 1 < maxAttempts && (sc >= 500 || sc == 429 || sc == 408)) {
+                            sleepQuiet(250);
+                            continue;
+                        }
+                        return null;
+                    }
+                    return resp.body().bytes();
+                }
+            } catch (Exception ignored) {
+                if (attempt + 1 < maxAttempts) {
+                    sleepQuiet(250);
+                    continue;
+                }
+                return null;
+            }
+        }
+        return null;
+    }
+
+    private static void sleepQuiet(long ms) {
         try {
-            Request.Builder rb = new Request.Builder()
-                    .url(safeUrl)
-                    .header("User-Agent", UA)
-                    .header("Accept", "image/avif,image/webp,image/apng,image/*,*/*;q=0.8");
-            if (safeUrl.toLowerCase(Locale.US).contains("dmm.co.jp")) {
-                rb.header("Referer", "https://www.dmm.co.jp/");
-            }
-            try (Response resp = HTTP.newCall(rb.build()).execute()) {
-                if (!resp.isSuccessful() || resp.body() == null) return null;
-                return resp.body().bytes();
-            }
-        } catch (Exception ignored) {
-            return null;
+            Thread.sleep(ms);
+        } catch (InterruptedException ignored) {
         }
     }
 
@@ -246,7 +465,6 @@ public class CoverLoader {
         while ((width / (inSampleSize * 2)) >= reqW && (height / (inSampleSize * 2)) >= reqH) {
             inSampleSize *= 2;
         }
-        // Also ensure single dimension doesn't blow past reqW*2 / reqH*2
         while ((width / inSampleSize) > reqW * 2 || (height / inSampleSize) > reqH * 2) {
             inSampleSize *= 2;
         }

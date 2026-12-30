@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -14,6 +16,106 @@ namespace JableTop20Tracker
     static class HttpHelper
     {
         public const string DefaultUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
+        class HostIPv4CacheEntry
+        {
+            public bool HasIPv4;
+            public DateTime CheckedUtc;
+        }
+
+        static readonly ConcurrentDictionary<string, HostIPv4CacheEntry> HostIPv4Cache =
+            new ConcurrentDictionary<string, HostIPv4CacheEntry>(StringComparer.OrdinalIgnoreCase);
+
+        static bool HostHasIPv4(string host)
+        {
+            if (string.IsNullOrWhiteSpace(host)) return false;
+            IPAddress ip;
+            if (IPAddress.TryParse(host, out ip))
+                return ip.AddressFamily == AddressFamily.InterNetwork;
+
+            HostIPv4CacheEntry cached;
+            if (HostIPv4Cache.TryGetValue(host, out cached) && (DateTime.UtcNow - cached.CheckedUtc) < TimeSpan.FromMinutes(5))
+                return cached.HasIPv4;
+
+            bool hasV4 = false;
+            try
+            {
+                var addrs = Dns.GetHostAddresses(host);
+                for (int i = 0; i < addrs.Length; i++)
+                {
+                    if (addrs[i].AddressFamily == AddressFamily.InterNetwork)
+                    {
+                        hasV4 = true;
+                        break;
+                    }
+                }
+            }
+            catch { }
+
+            HostIPv4Cache[host] = new HostIPv4CacheEntry { HasIPv4 = hasV4, CheckedUtc = DateTime.UtcNow };
+            return hasV4;
+        }
+
+        /// <summary>
+        /// Forces .NET Framework 4.x HttpWebRequest to prefer IPv4 over IPv6 when IPv4 is available.
+        /// Prevents Clash/Mihomo TUN Fake-IP (198.18.x.x) from leaking through poisoned/blocked IPv6 AAAA records.
+        /// Falls back seamlessly to IPv6 on IPv6-only networks.
+        /// </summary>
+        public static IPEndPoint PreferIPv4BindDelegate(ServicePoint sp, IPEndPoint remoteEndPoint, int retryCount)
+        {
+            if (remoteEndPoint != null
+                && remoteEndPoint.AddressFamily == AddressFamily.InterNetworkV6
+                && retryCount == 0
+                && sp != null
+                && sp.Address != null
+                && HostHasIPv4(sp.Address.Host))
+            {
+                throw new InvalidOperationException("Prefer IPv4 over IPv6 when IPv4 is available");
+            }
+            return null;
+        }
+
+        static HttpHelper()
+        {
+            // Pre-bind IPv4-first on common redirect target hosts (ServicePoint does not inherit delegate across 301/302 host changes)
+            string[] redirectHosts = new string[]
+            {
+                "https://video.dmm.co.jp/",
+                "https://www.dmm.co.jp/",
+                "https://pics.dmm.co.jp/",
+                "https://awsimgsrc.dmm.co.jp/",
+                "https://search.yahoo.co.jp/",
+                "https://www.bing.com/",
+                "https://global.bing.com/",
+                "https://cn.bing.com/",
+                "https://lite.duckduckgo.com/",
+                "https://github.com/",
+                "https://api.github.com/",
+                "https://objects.githubusercontent.com/",
+                "https://release-assets.githubusercontent.com/"
+            };
+            for (int i = 0; i < redirectHosts.Length; i++)
+            {
+                try
+                {
+                    var sp = ServicePointManager.FindServicePoint(new Uri(redirectHosts[i]));
+                    sp.Expect100Continue = false;
+                    sp.BindIPEndPointDelegate = PreferIPv4BindDelegate;
+                }
+                catch { }
+            }
+        }
+
+        public static void ApplyNetworkTuning(HttpWebRequest req)
+        {
+            if (req == null) return;
+            try
+            {
+                req.ServicePoint.Expect100Continue = false;
+                req.ServicePoint.BindIPEndPointDelegate = PreferIPv4BindDelegate;
+            }
+            catch { }
+        }
 
         static Encoding ResolveResponseEncoding(HttpWebResponse resp)
         {
@@ -112,6 +214,7 @@ namespace JableTop20Tracker
             string body = ExecuteWithRetry(() =>
             {
                 var req = (HttpWebRequest)WebRequest.Create(url);
+                ApplyNetworkTuning(req);
                 req.Method = "GET";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -159,6 +262,7 @@ namespace JableTop20Tracker
             string body = ExecuteWithRetry(() =>
             {
                 var req = (HttpWebRequest)WebRequest.Create(url);
+                ApplyNetworkTuning(req);
                 req.Method = "POST";
                 req.Timeout = timeoutMs;
                 req.ReadWriteTimeout = timeoutMs;
@@ -538,7 +642,7 @@ namespace JableTop20Tracker
 
                     string cover = "";
                     var dsM = RxAvWikiDataSrc.Match(art);
-                    if (dsM.Success) cover = dsM.Groups[1].Value;
+                    if (dsM.Success) cover = CoverImageCache.NormalizeCoverUrl(dsM.Groups[1].Value);
 
                     string detail = avwUrl;
                     var rmM = RxAvWikiReadMore.Match(art);
@@ -949,7 +1053,7 @@ namespace JableTop20Tracker
 
                             string cover = "";
                             var dsM = RxAvWikiDataSrc.Match(art);
-                            if (dsM.Success) cover = dsM.Groups[1].Value;
+                            if (dsM.Success) cover = CoverImageCache.NormalizeCoverUrl(dsM.Groups[1].Value);
 
                             string detail = avwUrl;
                             var rmM = RxAvWikiReadMore.Match(art);

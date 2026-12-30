@@ -52,6 +52,7 @@ public class TextLocalizer {
     private static final int MAX_BATCH_JOINED_CHARS = 1400;
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(8, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)

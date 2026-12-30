@@ -1,17 +1,17 @@
 using System.Reflection;
 
 [assembly: AssemblyTitle("J助手")]
-[assembly: AssemblyDescription("Jable 女优新片追踪助手 (Windows Desktop)")]
+[assembly: AssemblyDescription("J助手 Windows 桌面端")]
 [assembly: AssemblyProduct("J助手")]
-[assembly: AssemblyVersion("1.6.0.0")]
-[assembly: AssemblyFileVersion("1.6.0.0")]
-[assembly: AssemblyInformationalVersion("1.6.0")]
+[assembly: AssemblyVersion("1.6.1.0")]
+[assembly: AssemblyFileVersion("1.6.1.0")]
+[assembly: AssemblyInformationalVersion("1.6.1")]
 
 namespace JableTop20Tracker
 {
     public static class AppMeta
     {
-        public const string Version = "1.6.0";
+        public const string Version = "1.6.1";
         public const string DefaultGitHubRepo = "tailneo/jable-tracker";
     }
 }

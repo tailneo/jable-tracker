@@ -828,11 +828,12 @@ public class MainActivity extends AppCompatActivity {
 
     private void showFullScreenCover(Models.VideoItem item) {
         if (!isAlive() || item == null) return;
-        String url = item.coverUrl != null ? item.coverUrl.trim() : "";
-        if (url.isEmpty()) {
+        List<String> candidates = CoverLoader.buildCandidateUrls(item);
+        if (candidates.isEmpty()) {
             Toast.makeText(this, "该影片暂无封面图片", Toast.LENGTH_SHORT).show();
             return;
         }
+        String primaryUrl = candidates.get(0);
 
         Dialog dlg = new Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen);
         FrameLayout root = new FrameLayout(this);
@@ -878,7 +879,7 @@ public class MainActivity extends AppCompatActivity {
         MaterialButton btnOpenRaw = new MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle);
         btnOpenRaw.setText("浏览器打开原图");
         btnOpenRaw.setTextColor(Color.WHITE);
-        btnOpenRaw.setOnClickListener(v -> openUrl(CoverLoader.toHdUrl(url)));
+        btnOpenRaw.setOnClickListener(v -> openUrl(primaryUrl));
 
         MaterialButton btnClose = new MaterialButton(this);
         btnClose.setText("关闭");
@@ -897,7 +898,7 @@ public class MainActivity extends AppCompatActivity {
         dlg.setContentView(root);
         dlg.show();
 
-        CoverLoader.loadFullHd(this, iv, url, (success, bmp) -> {
+        CoverLoader.loadFullHd(this, iv, item, (success, bmp) -> {
             if (!dlg.isShowing()) return;
             pb.setVisibility(View.GONE);
             if (!success) {
@@ -1011,7 +1012,7 @@ public class MainActivity extends AppCompatActivity {
             btnFollowRookie.setVisibility(canFollow ? View.VISIBLE : View.GONE);
         };
 
-        CoverLoader.loadFullHd(this, ivCover, item.coverUrl, null);
+        CoverLoader.loadFullHd(this, ivCover, item, null);
         bindUi.run();
 
         cardCover.setOnClickListener(clicked -> showFullScreenCover(item));
@@ -1067,7 +1068,7 @@ public class MainActivity extends AppCompatActivity {
                     btnReverify.setEnabled(true);
                     btnReverify.setText("重新核验并翻译");
                     if (sheet.isShowing()) {
-                        CoverLoader.loadFullHd(this, ivCover, item.coverUrl, null);
+                        CoverLoader.loadFullHd(this, ivCover, item, null);
                         bindUi.run();
                     }
                     refreshFilteredList();

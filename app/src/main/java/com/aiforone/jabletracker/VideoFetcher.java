@@ -62,6 +62,7 @@ public class VideoFetcher {
     private static final int MAX_DETAIL_CACHE = 800;
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(12, TimeUnit.SECONDS)
             .readTimeout(14, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -346,7 +347,7 @@ public class VideoFetcher {
 
                 String cover = "";
                 Matcher dsM = RX_AVW_DATA_SRC.matcher(art);
-                if (dsM.find()) cover = dsM.group(1);
+                if (dsM.find()) cover = CoverLoader.normalizeCoverUrl(dsM.group(1));
 
                 String detail = avwUrl;
                 Matcher rmM = RX_AVW_READ_MORE.matcher(art);
@@ -1065,7 +1066,7 @@ public class VideoFetcher {
 
                     String cover = "";
                     Matcher dsM = RX_AVW_DATA_SRC.matcher(art);
-                    if (dsM.find()) cover = dsM.group(1);
+                    if (dsM.find()) cover = CoverLoader.normalizeCoverUrl(dsM.group(1));
 
                     String detail = avwUrl;
                     Matcher rmM = RX_AVW_READ_MORE.matcher(art);

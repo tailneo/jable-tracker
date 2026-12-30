@@ -165,6 +165,7 @@ public class JableIndexVerifier {
     private static final MediaType JSON_TYPE = MediaType.get("application/json; charset=utf-8");
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
+            .dns(IPv4FirstDns.INSTANCE)
             .connectTimeout(10, TimeUnit.SECONDS)
             .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
@@ -848,66 +849,86 @@ public class JableIndexVerifier {
 
     private static EngineQueryResult queryBingGlobal(String query, DiagnosticSession diag) {
         EngineQueryResult res = new EngineQueryResult();
-        String cookie = "SRCHHPGUSR=ADLT=OFF;_EDGE_S=mkt=en-us";
+        String cookie = "SRCHHPGUSR=SRCHLANG=en&ADLT=OFF&NRSLT=20; _EDGE_S=mkt=en-us&F=1";
         String enc = urlEncode(query);
+        boolean cnRedirected = false;
 
-        // Try Bing RSS first (lightweight & rarely JS-challenged), then Bing HTML
-        try {
-            HttpMeta rss = httpGetMeta(
-                    "https://www.bing.com/search?format=rss&adlt=off&ensearch=1&cc=US&setlang=en&q=" + enc,
-                    cookie
-            );
-            res.statusCode = rss.statusCode;
-            if (isBingCnHijacked(rss.finalHost, rss.body)) {
-                res.bingCnHijacked = true;
-                res.blockedOrChallenged = true;
-                if (diag != null) diag.bingCnRedirect.incrementAndGet();
-                return res;
-            }
-            if (rss.statusCode == 200 && rss.body != null
-                    && rss.body.toLowerCase(Locale.US).contains("<channel")
-                    && !isChallengeOrBlocked(rss.finalHost, rss.body, rss.statusCode)) {
-                res.cleanSuccess = true;
-                res.hits = parseBingRssHits(rss.body);
-                if (!res.hits.isEmpty()) {
-                    if (diag != null) diag.bingOk.incrementAndGet();
-                    return res;
+        // Try Bing RSS first (lightweight & rarely JS-challenged), falling back to global.bing.com on cn redirect
+        String[] rssHosts = {"www.bing.com", "global.bing.com"};
+        for (String host : rssHosts) {
+            try {
+                HttpMeta rss = httpGetMeta(
+                        "https://" + host + "/search?format=rss&adlt=off&mkt=en-US&ensearch=1&cc=US&setlang=en&q=" + enc,
+                        cookie
+                );
+                res.statusCode = rss.statusCode;
+                if (isBingCnHijacked(rss.finalHost, rss.body)) {
+                    cnRedirected = true;
+                    continue;
                 }
+                if (rss.statusCode == 200 && rss.body != null
+                        && rss.body.toLowerCase(Locale.US).contains("<channel")
+                        && !isChallengeOrBlocked(rss.finalHost, rss.body, rss.statusCode)) {
+                    List<SearchHit> parsed = parseBingRssHits(rss.body);
+                    if (!parsed.isEmpty()) {
+                        res.cleanSuccess = true;
+                        res.hits = parsed;
+                        if (diag != null) diag.bingOk.incrementAndGet();
+                        return res;
+                    }
+                    if ("www.bing.com".equals(host)) {
+                        res.cleanSuccess = true;
+                        break;
+                    }
+                }
+            } catch (Exception ignored) {
             }
-        } catch (Exception ignored) {
         }
 
-        // Bing HTML (with u=a1 Base64 redirect decoding)
-        try {
-            HttpMeta html = httpGetMeta(
-                    "https://www.bing.com/search?adlt=off&ensearch=1&cc=US&setlang=en&q=" + enc,
-                    cookie
-            );
-            res.statusCode = html.statusCode;
-            if (isBingCnHijacked(html.finalHost, html.body)) {
-                res.bingCnHijacked = true;
-                res.blockedOrChallenged = true;
-                res.cleanSuccess = false;
-                if (diag != null) diag.bingCnRedirect.incrementAndGet();
-                return res;
+        // Bing HTML (with u=a1 Base64 redirect decoding + global.bing.com fallback)
+        String[] htmlHosts = cnRedirected ? new String[]{"global.bing.com"} : new String[]{"www.bing.com", "global.bing.com"};
+        for (String host : htmlHosts) {
+            try {
+                HttpMeta html = httpGetMeta(
+                        "https://" + host + "/search?adlt=off&mkt=en-US&ensearch=1&cc=US&setlang=en&q=" + enc,
+                        cookie
+                );
+                res.statusCode = html.statusCode;
+                if (isBingCnHijacked(html.finalHost, html.body)) {
+                    cnRedirected = true;
+                    continue;
+                }
+                if (html.statusCode != 200 || isChallengeOrBlocked(html.finalHost, html.body, html.statusCode)) {
+                    res.blockedOrChallenged = true;
+                    continue;
+                }
+                if (html.body != null && html.body.toLowerCase(Locale.US).contains("bing")) {
+                    List<SearchHit> parsed = parseBingHtmlHits(html.body);
+                    if (!parsed.isEmpty()) {
+                        res.cleanSuccess = true;
+                        res.hits = parsed;
+                        if (diag != null) diag.bingOk.incrementAndGet();
+                        return res;
+                    }
+                    if (!cnRedirected && "www.bing.com".equals(host)) {
+                        res.cleanSuccess = true;
+                        if (diag != null) diag.bingOk.incrementAndGet();
+                        return res;
+                    }
+                }
+            } catch (Exception e) {
+                res.error = e.getMessage();
             }
-            if (html.statusCode != 200 || isChallengeOrBlocked(html.finalHost, html.body, html.statusCode)) {
-                res.blockedOrChallenged = true;
-                if (!res.cleanSuccess && diag != null) diag.bingBlocked.incrementAndGet();
-                return res;
-            }
-            if (html.body != null && html.body.toLowerCase(Locale.US).contains("bing")) {
-                res.cleanSuccess = true;
-                res.hits = parseBingHtmlHits(html.body);
-                if (diag != null) diag.bingOk.incrementAndGet();
-            } else {
-                res.blockedOrChallenged = true;
-                if (diag != null) diag.bingBlocked.incrementAndGet();
-            }
-        } catch (Exception e) {
-            res.error = e.getMessage();
+        }
+
+        if (cnRedirected) {
+            res.bingCnHijacked = true;
             res.blockedOrChallenged = true;
-            if (!res.cleanSuccess && diag != null) diag.bingBlocked.incrementAndGet();
+            res.cleanSuccess = false;
+            if (diag != null) diag.bingCnRedirect.incrementAndGet();
+        } else if (!res.cleanSuccess) {
+            res.blockedOrChallenged = true;
+            if (diag != null) diag.bingBlocked.incrementAndGet();
         }
         return res;
     }

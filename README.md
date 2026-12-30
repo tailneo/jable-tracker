@@ -15,6 +15,10 @@
 
 ## 更新日志
 
+- **v1.6.1**
+  - **彻底修复双端封面加载失败**：将 AV-Wiki 抓取的 `awsimgsrc.dmm.co.jp/pics_dig/...?...&f=webp` 封面自动改写为稳定直出的 `pics.dmm.co.jp` 高清 JPEG（`pl.jpg`），修复 Windows 正则吃掉 `?` 导致 URL 损坏的 Bug，新增基于 `DetailUrl`/`CoverUrl`/番号的多候选高清封面兜底、瞬断自动重试以及 Windows 封面失败「点击重试」。
+  - **双端新增 IPv4 优先防污染链路，彻底解决代理 Fake-IP 下的搜索引擎与源站超时**：Windows 端通过 `BindIPEndPointDelegate`、Android 端通过 OkHttp `IPv4FirstDns` 自动优先连接 IPv4（兼容纯 IPv6 网络），修复 Clash/TUN Fake-IP 环境下被 IPv6 穿透导致的 Yahoo Japan 超时、FANZA 配信与封面连接重置问题，免费引擎探测瞬间满血恢复。
+  - **修复 Bing 国际版解析与跳转问题**：补全国际版英文 Cookie、修复多条 `u=a1` Base64 重定向仅解首条与嵌套 `<li>` 截断问题、支持 `global.bing.com` 回退，并防止被代理分流直连 `cn.bing.com` 时误判成功缓存为未收录。
 - **v1.6.0**
   - **Windows 端应用内自动更新与模块化架构重构**：将 5,400+ 行单文件拆分为 15 个高内聚模块（仍保持系统 `.NET 4.x` 零依赖便携编译）；新增 GitHub Releases 应用内自动检查更新、私有库 PAT、剪贴板自动识别 `JABLE-UPDATE::` 好友更新口令与带进度条自替换重启，EXE 内嵌正式版本号元数据。
   - **双端 Jable 核验引擎全面修复与提速**：Windows 端新增 **Yahoo Japan** 免费主核验引擎；Android 端修复 Yahoo 无命中/遇验证码时不回退 Bing / DDG 的缺陷，并移植 Bing `u=a1` 解码、DDG Lite POST、4 番号批量 `OR` 查询、跳过已看加速及 **Serper / Brave API 配置与诊断面板**；双端统一支持 `-c1`/`-c2`/`%2F` 中字匹配、无中字缓存自动过期升级与 API 失败自动回退。

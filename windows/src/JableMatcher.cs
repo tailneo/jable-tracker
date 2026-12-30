@@ -366,9 +366,16 @@ namespace JableTop20Tracker
             return TryExtractJablePublishInfoWithConfidence(snippet, apiDate, checkedAtUtc, out displayText, out ageDays, out estimatedPublishUtc, out conf);
         }
 
-        // Confidence: 3 = Jable header (relAge + views) or explicit 上市於/発売された date;
-        //             2 = pre-comment snippet relAge or explicit calendar apiDate;
-        //             1 = relative apiDate fallback (may reflect recent comment recrawl)
+        public static bool IsExactCalendarDate(string s)
+        {
+            if (string.IsNullOrWhiteSpace(s)) return false;
+            return Regex.IsMatch(s.Trim(), @"^\d{4}/\d{2}/\d{2}$");
+        }
+
+        // Confidence: 4 = explicit Jable 上市於 / 発売された / Released on YYYY-MM-DD in snippet (highest!);
+        //             3 = explicit calendar apiDate (e.g. "2026年12月17日", "Dec 17, 2026");
+        //             2 = Jable header relAge+views or pre-comment snippet relAge (fallback for CN-sub updated pages without 上市於);
+        //             1 = relative apiDate fallback
         static bool TryExtractJablePublishInfoWithConfidence(
             string snippet,
             string apiDate,
@@ -388,25 +395,7 @@ namespace JableTop20Tracker
                 : DateTime.UtcNow;
             int cacheDeltaDays = Math.Max(0, (int)(DateTime.UtcNow - refUtc).TotalDays);
 
-            string preComment = StripJableCommentTail(snippet);
-
-            // Level 1 (conf=3): Jable video header relative time immediately followed by view count (e.g. "1 星期前 1 551 176", "1 週間前 1 098 784")
-            int relDays = -1;
-            string rawRelLabel = null;
-            if (!string.IsNullOrEmpty(preComment))
-            {
-                if (TryParseRelMatchZhJa(RxRelZhJaWithViews.Match(preComment), out relDays, out rawRelLabel)
-                    || TryParseRelMatchEn(RxRelEnWithViews.Match(preComment), out relDays, out rawRelLabel))
-                {
-                    estimatedPublishUtc = refUtc.AddDays(-relDays);
-                    ageDays = relDays + cacheDeltaDays;
-                    displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : rawRelLabel;
-                    confidence = 3;
-                    return true;
-                }
-            }
-
-            // Level 2 (conf=3): Explicit labeled release/upload date in snippet (e.g. "上市於2026-12-17", "発売された 2026-11-05")
+            // Level 1 (conf=4): Explicit Jable 上市於 / 発売された / Released on YYYY-MM-DD date in snippet
             if (!string.IsNullOrWhiteSpace(snippet))
             {
                 var lm = RxLabeledIsoDate.Match(snippet);
@@ -418,16 +407,36 @@ namespace JableTop20Tracker
                         estimatedPublishUtc = DateTime.SpecifyKind(ldt.Date, DateTimeKind.Utc);
                         ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - ldt.Date).TotalDays);
                         displayText = ldt.ToString("yyyy/MM/dd");
-                        confidence = 3;
+                        confidence = 4;
                         return true;
                     }
                 }
             }
 
-            // Level 3 (conf=2): Pre-comment snippet relative age (e.g. "1 個月前", "2 weeks ago") without comment-tail noise
+            // Level 2 (conf=3): Explicit calendar apiDate (e.g. "2026年12月17日" / "Dec 17, 2026" — NOT relative "5 天前" comment recrawls!)
+            if (!string.IsNullOrWhiteSpace(apiDate))
+            {
+                DateTime apiDt;
+                if (TryParseExplicitDate(apiDate, out apiDt))
+                {
+                    estimatedPublishUtc = DateTime.SpecifyKind(apiDt.Date, DateTimeKind.Utc);
+                    ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - apiDt.Date).TotalDays);
+                    displayText = apiDt.ToString("yyyy/MM/dd");
+                    confidence = 3;
+                    return true;
+                }
+            }
+
+            string preComment = StripJableCommentTail(snippet);
+
+            // Level 3 (conf=2): Fallback to Jable video header relative time (for CN-sub updated pages where 上市於 is replaced)
+            int relDays = -1;
+            string rawRelLabel = null;
             if (!string.IsNullOrEmpty(preComment))
             {
-                if (TryParseRelMatchZhJa(RxRelZhJa.Match(preComment), out relDays, out rawRelLabel)
+                if (TryParseRelMatchZhJa(RxRelZhJaWithViews.Match(preComment), out relDays, out rawRelLabel)
+                    || TryParseRelMatchEn(RxRelEnWithViews.Match(preComment), out relDays, out rawRelLabel)
+                    || TryParseRelMatchZhJa(RxRelZhJa.Match(preComment), out relDays, out rawRelLabel)
                     || TryParseRelMatchEn(RxRelEn.Match(preComment), out relDays, out rawRelLabel))
                 {
                     estimatedPublishUtc = refUtc.AddDays(-relDays);
@@ -438,7 +447,6 @@ namespace JableTop20Tracker
                 }
                 if (preComment.IndexOf("yesterday", StringComparison.OrdinalIgnoreCase) >= 0 || preComment.IndexOf("昨天", StringComparison.Ordinal) >= 0)
                 {
-                    relDays = 1;
                     estimatedPublishUtc = refUtc.AddDays(-1);
                     ageDays = 1 + cacheDeltaDays;
                     displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : "1天前";
@@ -456,18 +464,9 @@ namespace JableTop20Tracker
                 }
             }
 
-            // Level 4: API date fallback (prefer explicit calendar date conf=2 over relative apiDate conf=1 which Google may derive from comments)
+            // Level 4 (conf=1): Relative apiDate lowest fallback
             if (!string.IsNullOrWhiteSpace(apiDate))
             {
-                DateTime apiDt;
-                if (TryParseExplicitDate(apiDate, out apiDt))
-                {
-                    estimatedPublishUtc = DateTime.SpecifyKind(apiDt.Date, DateTimeKind.Utc);
-                    ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - apiDt.Date).TotalDays);
-                    displayText = apiDt.ToString("yyyy/MM/dd");
-                    confidence = 2;
-                    return true;
-                }
                 if (TryParseRelMatchZhJa(RxRelZhJa.Match(apiDate), out relDays, out rawRelLabel)
                     || TryParseRelMatchEn(RxRelEn.Match(apiDate), out relDays, out rawRelLabel))
                 {
@@ -1594,9 +1593,30 @@ namespace JableTop20Tracker
                     checkedUtc = parsedChecked;
                 }
 
+                // Seamless upgrade: if cached snippet already contains exact 上市於/発売された YYYY-MM-DD, prefer it over relative "X个月前"!
+                bool upgradedFromSnippet = false;
+                if (!IsExactCalendarDate(entry.jablePublishedText) && !string.IsNullOrWhiteSpace(entry.jableSnippet))
+                {
+                    var lm = RxLabeledIsoDate.Match(entry.jableSnippet);
+                    DateTime ldt;
+                    if (lm.Success && TryBuildDate(lm.Groups[1].Value, lm.Groups[2].Value, lm.Groups[3].Value, out ldt))
+                    {
+                        string exactStr = ldt.ToString("yyyy/MM/dd");
+                        int exactDays = Math.Max(0, (int)(DateTime.UtcNow.Date - ldt.Date).TotalDays);
+                        item.JablePublishedText = exactStr;
+                        item.JableAgeDays = exactDays;
+                        entry.jablePublishedText = exactStr;
+                        entry.jablePublishedUtc = DateTime.SpecifyKind(ldt.Date, DateTimeKind.Utc).ToString("o");
+                        entry.listingDateChecked = true;
+                        VideoCacheStore.Set(item.Code, entry);
+                        upgradedFromSnippet = true;
+                    }
+                }
+
                 // Prefer stored jablePublishedUtc/Text; fallback to parsing cached jableSnippet (seamless upgrade for old caches!)
                 DateTime storedPubUtc;
-                if (!string.IsNullOrWhiteSpace(entry.jablePublishedUtc)
+                if (!upgradedFromSnippet
+                    && !string.IsNullOrWhiteSpace(entry.jablePublishedUtc)
                     && DateTime.TryParse(entry.jablePublishedUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out storedPubUtc)
                     && storedPubUtc.Year >= 2015)
                 {
@@ -1608,7 +1628,7 @@ namespace JableTop20Tracker
                     else
                         item.JablePublishedText = FormatAgeDaysLabel(effDays);
                 }
-                else
+                else if (!upgradedFromSnippet)
                 {
                     string pubTxt;
                     int pubDays;
@@ -1641,6 +1661,21 @@ namespace JableTop20Tracker
             DateTime pubUtc;
             bool hasPub = TryExtractJablePublishInfo(best.Snippet, best.ApiDate, DateTime.UtcNow, out pubTxt, out pubDays, out pubUtc);
 
+            var existing = VideoCacheStore.Get(item.Code) ?? new VideoCacheEntry { code = item.Code };
+
+            // Never downgrade an existing exact 上市於 YYYY/MM/DD date to a relative label
+            if (IsExactCalendarDate(existing.jablePublishedText) && !IsExactCalendarDate(pubTxt))
+            {
+                DateTime prevDt;
+                if (TryParseExplicitDate(existing.jablePublishedText, out prevDt))
+                {
+                    pubTxt = prevDt.ToString("yyyy/MM/dd");
+                    pubUtc = DateTime.SpecifyKind(prevDt.Date, DateTimeKind.Utc);
+                    pubDays = Math.Max(0, (int)(DateTime.UtcNow.Date - prevDt.Date).TotalDays);
+                    hasPub = true;
+                }
+            }
+
             item.JableMatched = true;
             item.JableMatchState = "matched";
             item.MatchedJableUrl = best.Url;
@@ -1653,7 +1688,6 @@ namespace JableTop20Tracker
                 item.JableAgeDays = pubDays;
             }
 
-            var existing = VideoCacheStore.Get(item.Code) ?? new VideoCacheEntry { code = item.Code };
             existing.state = "matched";
             existing.jableUrl = best.Url;
             existing.hasChineseSub = hasCnSub;
@@ -1663,6 +1697,7 @@ namespace JableTop20Tracker
             {
                 existing.jablePublishedText = pubTxt;
                 if (pubUtc > DateTime.MinValue) existing.jablePublishedUtc = pubUtc.ToString("o");
+                if (IsExactCalendarDate(pubTxt)) existing.listingDateChecked = true;
             }
             existing.checkedAtUtc = DateTime.UtcNow.ToString("o");
             VideoCacheStore.Set(item.Code, existing);
@@ -1732,6 +1767,17 @@ namespace JableTop20Tracker
             if (best != null)
             {
                 ApplyMatchHit(item, best);
+                // If matched hit didn't show exact Jable 上市於 date, do one anchored query for 上市於/発売された
+                if (!IsExactCalendarDate(item.JablePublishedText) && !ct.IsCancellationRequested)
+                {
+                    var activeEngines = HasConfiguredApi(cfg, out apiKind)
+                        ? new List<SearchEngineKind> { apiKind }
+                        : null;
+                    if (activeEngines != null && activeEngines.Count > 0)
+                    {
+                        BackfillListingDates(new List<VideoItem> { item }, activeEngines, cfg, ct, null, log, null);
+                    }
+                }
             }
             else if (ok)
             {
@@ -1793,9 +1839,35 @@ namespace JableTop20Tracker
             if (done > 0 && onBatchUpdated != null)
                 onBatchUpdated();
 
+            List<SearchEngineKind> healthyEngines = null;
+            SearchEngineKind apiKind;
+            bool hasConfiguredApi = HasConfiguredApi(cfg, out apiKind);
+
             if (toCheck.Count == 0)
             {
                 stats.ActiveEngine = "本地缓存";
+                var needBackfillCached = CollectListingBackfillCandidates(items);
+                if (needBackfillCached.Count > 0 && !ct.IsCancellationRequested)
+                {
+                    if (hasConfiguredApi)
+                    {
+                        healthyEngines = new List<SearchEngineKind> { apiKind };
+                    }
+                    else
+                    {
+                        bool bCn; string dg;
+                        healthyEngines = ProbeHealthyFreeEngines(cfg, ct, out bCn, out dg, log);
+                    }
+                    if (healthyEngines != null && healthyEngines.Count > 0)
+                    {
+                        BackfillListingDates(needBackfillCached, healthyEngines, cfg, ct, onProgress, log, onBatchUpdated);
+                        VideoCacheStore.Save();
+                    }
+                }
+                else
+                {
+                    VideoCacheStore.Save();
+                }
                 return stats;
             }
 
@@ -1806,9 +1878,6 @@ namespace JableTop20Tracker
                 batches.Add(toCheck.Skip(i).Take(batchSize).ToList());
             }
 
-            List<SearchEngineKind> healthyEngines;
-            SearchEngineKind apiKind;
-            bool hasConfiguredApi = HasConfiguredApi(cfg, out apiKind);
             int startBatchIndex = 0;
             var firstApiErr = "";
 
@@ -1982,6 +2051,16 @@ namespace JableTop20Tracker
                 }
             }
 
+            // Stage 2: 4-code batch backfill for exact Jable 上市於 / 発売された YYYY/MM/DD dates (runs once per matched video!)
+            if (!ct.IsCancellationRequested && healthyEngines != null && healthyEngines.Count > 0)
+            {
+                var needBackfill = CollectListingBackfillCandidates(items);
+                if (needBackfill.Count > 0)
+                {
+                    BackfillListingDates(needBackfill, healthyEngines, cfg, ct, onProgress, log, onBatchUpdated);
+                }
+            }
+
             VideoCacheStore.Save();
 
             if (hasConfiguredApi && !stats.ApiFallbackUsed)
@@ -2000,6 +2079,152 @@ namespace JableTop20Tracker
                 try { Storage.AtomicWriteAllText(Program.ProbeLogPath, stats.DiagnosticSummary); } catch { }
             }
             return stats;
+        }
+
+        static List<VideoItem> CollectListingBackfillCandidates(List<VideoItem> items)
+        {
+            var res = new List<VideoItem>();
+            if (items == null) return res;
+            var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var it in items)
+            {
+                if (it == null || !it.JableMatched || string.IsNullOrWhiteSpace(it.Code)) continue;
+                if (IsExactCalendarDate(it.JablePublishedText)) continue;
+                var cached = VideoCacheStore.Get(it.Code);
+                if (cached != null && cached.listingDateChecked) continue;
+                if (seenCodes.Add(it.Code)) res.Add(it);
+            }
+            return res;
+        }
+
+        static void BackfillListingDates(
+            List<VideoItem> candidates,
+            List<SearchEngineKind> engines,
+            PushConfig cfg,
+            CancellationToken ct,
+            Action<int, int, string> onProgress,
+            Action<string> log,
+            Action onBatchUpdated)
+        {
+            if (candidates == null || candidates.Count == 0 || engines == null || engines.Count == 0) return;
+
+            var batches = new List<List<VideoItem>>();
+            const int batchSize = 4;
+            for (int i = 0; i < candidates.Count; i += batchSize)
+            {
+                batches.Add(candidates.Skip(i).Take(batchSize).ToList());
+            }
+
+            int done = 0;
+            int total = candidates.Count;
+            var lockObj = new object();
+            const int concurrency = 3;
+
+            using (var sem = new SemaphoreSlim(concurrency))
+            {
+                var tasks = batches.Select(batch => Task.Run(() =>
+                {
+                    if (ct.IsCancellationRequested) return;
+                    try { sem.Wait(ct); }
+                    catch (OperationCanceledException) { return; }
+
+                    try
+                    {
+                        if (ct.IsCancellationRequested) return;
+                        string q = BuildListingDateBatchQuery(batch);
+                        bool ok;
+                        int rawCnt;
+                        string err;
+                        var hits = QueryWithHealthyEngines(engines, cfg, q, ct, out ok, out rawCnt, out err, log);
+                        if (ct.IsCancellationRequested || !ok) return;
+
+                        bool anyUpdated = false;
+                        foreach (var it in batch)
+                        {
+                            if (ct.IsCancellationRequested) break;
+                            string exactDate;
+                            int exactAge;
+                            DateTime exactUtc;
+                            bool foundExact = TryFindExactListingDateInHits(hits, it.Code, out exactDate, out exactAge, out exactUtc);
+
+                            lock (lockObj)
+                            {
+                                var existing = VideoCacheStore.Get(it.Code);
+                                if (foundExact)
+                                {
+                                    it.JablePublishedText = exactDate;
+                                    it.JableAgeDays = exactAge;
+                                    if (existing != null)
+                                    {
+                                        existing.jablePublishedText = exactDate;
+                                        existing.jablePublishedUtc = exactUtc.ToString("o");
+                                        existing.listingDateChecked = true;
+                                        VideoCacheStore.Set(it.Code, existing);
+                                    }
+                                    anyUpdated = true;
+                                }
+                                else if (existing != null)
+                                {
+                                    existing.listingDateChecked = true;
+                                    VideoCacheStore.Set(it.Code, existing);
+                                }
+
+                                done++;
+                                if (onProgress != null && !ct.IsCancellationRequested)
+                                    onProgress(done, total, "提取 Jable 上市日期 · " + it.Code);
+                            }
+                        }
+
+                        if (anyUpdated && onBatchUpdated != null && !ct.IsCancellationRequested)
+                            onBatchUpdated();
+                    }
+                    finally
+                    {
+                        sem.Release();
+                    }
+                })).ToArray();
+
+                Task.WaitAll(tasks);
+            }
+        }
+
+        static string BuildListingDateBatchQuery(List<VideoItem> batch)
+        {
+            if (batch.Count == 1)
+                return "site:jable.tv \"" + batch[0].Code + "\" (\"上市於\" OR \"発売された\")";
+            return "site:jable.tv (" + string.Join(" OR ", batch.Select(x => "\"" + x.Code + "\"")) + ") (\"上市於\" OR \"発売された\")";
+        }
+
+        static bool TryFindExactListingDateInHits(List<SearchHit> hits, string code, out string exactDate, out int exactAge, out DateTime exactUtc)
+        {
+            exactDate = "";
+            exactAge = -1;
+            exactUtc = DateTime.MinValue;
+            if (hits == null || hits.Count == 0 || string.IsNullOrWhiteSpace(code)) return false;
+
+            string codeLower = code.Trim().ToLowerInvariant();
+            int bestConf = 0;
+            foreach (var h in hits)
+            {
+                if (h == null || string.IsNullOrEmpty(h.Slug)) continue;
+                bool isSub;
+                if (EvaluateSlugScore(h.Slug.ToLowerInvariant(), codeLower, out isSub) <= 0) continue;
+
+                string txt;
+                int age;
+                DateTime utc;
+                int conf;
+                if (TryExtractJablePublishInfoWithConfidence(h.Snippet, h.ApiDate, DateTime.UtcNow, out txt, out age, out utc, out conf)
+                    && conf >= 3 && IsExactCalendarDate(txt) && conf > bestConf)
+                {
+                    bestConf = conf;
+                    exactDate = txt;
+                    exactAge = age;
+                    exactUtc = utc;
+                    if (bestConf >= 4) return true;
+                }
+            }
+            return bestConf >= 3;
         }
 
         static string BuildBatchQuery(List<VideoItem> batch)

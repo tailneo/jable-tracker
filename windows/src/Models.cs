@@ -178,6 +178,7 @@ namespace JableTop20Tracker
         public string jableSnippet { get; set; }
         public string jablePublishedText { get; set; }
         public string jablePublishedUtc { get; set; }
+        public bool listingDateChecked { get; set; }
         public string introJp { get; set; }
         public string studio { get; set; }
         public string duration { get; set; }

@@ -61,6 +61,7 @@ public class JableIndexVerifier {
         public boolean hasChineseSub;
         public String jablePublishedText = "";
         public long jablePublishedMs = 0L;
+        public boolean listingDateChecked = false;
         public long checkedAtMs;
     }
 
@@ -321,33 +322,43 @@ public class JableIndexVerifier {
         return info;
     }
 
+    public static boolean isExactCalendarDate(String s) {
+        return s != null && s.trim().matches("^\\d{4}/\\d{2}/\\d{2}$");
+    }
+
+    // Confidence: 4 = explicit Jable 上市於 / 発売された / Released on YYYY-MM-DD in snippet (highest!);
+    //             3 = explicit calendar apiDate (e.g. "2026年12月17日", "Dec 17, 2026");
+    //             2 = Jable header relAge+views or pre-comment snippet relAge (fallback for CN-sub updated pages);
+    //             1 = relative apiDate fallback
     private static PublishInfo extractJablePublishInfo(String snippet, String apiDate, long checkedAtMs) {
         long now = System.currentTimeMillis();
         long refMs = checkedAtMs > 1577836800000L ? checkedAtMs : now;
         int cacheDeltaDays = (int) Math.max(0L, (now - refMs) / (24L * 60 * 60 * 1000L));
 
-        String preComment = stripJableCommentTail(snippet);
-
-        // Level 1 (conf=3): Jable video header relative time immediately followed by view count
-        if (!preComment.isEmpty()) {
-            PublishInfo p = parseRelZhJa(RX_REL_ZH_JA_WITH_VIEWS.matcher(preComment), refMs, cacheDeltaDays, 3);
-            if (p != null) return p;
-            p = parseRelEn(RX_REL_EN_WITH_VIEWS.matcher(preComment), refMs, cacheDeltaDays, 3);
-            if (p != null) return p;
-        }
-
-        // Level 2 (conf=3): Explicit labeled date in snippet (上市於/発売された YYYY-MM-DD)
+        // Level 1 (conf=4): Explicit Jable 上市於 / 発売された / Released on YYYY-MM-DD in snippet
         if (snippet != null && !snippet.isEmpty()) {
             Matcher lm = RX_LABELED_ISO_DATE.matcher(snippet);
             if (lm.find()) {
                 Date dt = tryBuildYmd(lm.group(1), lm.group(2), lm.group(3));
-                if (dt != null) return buildDatePublishInfo(dt, now, 3);
+                if (dt != null) return buildDatePublishInfo(dt, now, 4);
             }
         }
 
-        // Level 3 (conf=2): Pre-comment snippet relative age or explicit ISO date
+        // Level 2 (conf=3): Explicit calendar apiDate (NOT relative "5 天前" comment recrawls)
+        if (apiDate != null && !apiDate.trim().isEmpty()) {
+            Date apiDt = tryParseExplicitDate(apiDate);
+            if (apiDt != null) return buildDatePublishInfo(apiDt, now, 3);
+        }
+
+        String preComment = stripJableCommentTail(snippet);
+
+        // Level 3 (conf=2): Fallback to Jable video header relative time (for CN-sub updated pages without 上市於)
         if (!preComment.isEmpty()) {
-            PublishInfo p = parseRelZhJa(RX_REL_ZH_JA.matcher(preComment), refMs, cacheDeltaDays, 2);
+            PublishInfo p = parseRelZhJa(RX_REL_ZH_JA_WITH_VIEWS.matcher(preComment), refMs, cacheDeltaDays, 2);
+            if (p != null) return p;
+            p = parseRelEn(RX_REL_EN_WITH_VIEWS.matcher(preComment), refMs, cacheDeltaDays, 2);
+            if (p != null) return p;
+            p = parseRelZhJa(RX_REL_ZH_JA.matcher(preComment), refMs, cacheDeltaDays, 2);
             if (p != null) return p;
             p = parseRelEn(RX_REL_EN.matcher(preComment), refMs, cacheDeltaDays, 2);
             if (p != null) return p;
@@ -358,10 +369,8 @@ public class JableIndexVerifier {
             if (preDt != null) return buildDatePublishInfo(preDt, now, 2);
         }
 
-        // Level 4: API date fallback (prefer explicit calendar date conf=2 over relative apiDate conf=1)
+        // Level 4 (conf=1): Relative apiDate lowest fallback
         if (apiDate != null && !apiDate.trim().isEmpty()) {
-            Date apiDt = tryParseExplicitDate(apiDate);
-            if (apiDt != null) return buildDatePublishInfo(apiDt, now, 2);
             PublishInfo p = parseRelZhJa(RX_REL_ZH_JA.matcher(apiDate), refMs, cacheDeltaDays, 1);
             if (p != null) return p;
             p = parseRelEn(RX_REL_EN.matcher(apiDate), refMs, cacheDeltaDays, 1);
@@ -517,6 +526,7 @@ public class JableIndexVerifier {
                         rec.hasChineseSub = o.optBoolean("hasChineseSub", false);
                         rec.jablePublishedText = o.optString("jablePublishedText", "");
                         rec.jablePublishedMs = o.optLong("jablePublishedMs", 0L);
+                        rec.listingDateChecked = o.optBoolean("listingDateChecked", false);
                         rec.checkedAtMs = o.optLong("checkedAtMs", 0L);
                         CACHE.put(code.toUpperCase(Locale.US), rec);
                     }
@@ -560,6 +570,7 @@ public class JableIndexVerifier {
                     o.put("hasChineseSub", r.hasChineseSub);
                     o.put("jablePublishedText", r.jablePublishedText != null ? r.jablePublishedText : "");
                     o.put("jablePublishedMs", r.jablePublishedMs);
+                    o.put("listingDateChecked", r.listingDateChecked);
                     o.put("checkedAtMs", r.checkedAtMs);
                     root.put(e.getKey(), o);
                 }
@@ -758,10 +769,131 @@ public class JableIndexVerifier {
             }
         }
 
+        // Stage 2: 4-code batch backfill for exact Jable 上市於 / 発売された YYYY/MM/DD dates (runs once per matched video!)
+        if (backfillListingDates(items, cfg, diag)) {
+            cacheDirty.set(true);
+        }
+
         if (cacheDirty.get()) {
             persistCache(ctx);
         }
         lastDiagnosticReport = diag.buildReport();
+    }
+
+    private static boolean backfillListingDates(
+            List<Models.VideoItem> items,
+            Models.PushConfig cfg,
+            DiagnosticSession diag
+    ) {
+        if (items == null || items.isEmpty()) return false;
+        Map<String, List<Models.VideoItem>> needMap = new LinkedHashMap<>();
+        List<String> needCodes = new ArrayList<>();
+        for (Models.VideoItem it : items) {
+            if (it == null || !it.jableVerified || it.code == null || it.code.trim().isEmpty()) continue;
+            if (isExactCalendarDate(it.jablePublishedText)) continue;
+            String key = it.code.trim().toUpperCase(Locale.US);
+            IndexRecord rec = CACHE.get(key);
+            if (rec != null && rec.listingDateChecked) continue;
+            List<Models.VideoItem> bucket = needMap.get(key);
+            if (bucket == null) {
+                bucket = new ArrayList<>();
+                needMap.put(key, bucket);
+                needCodes.add(key);
+            }
+            bucket.add(it);
+        }
+        if (needCodes.isEmpty()) return false;
+
+        List<List<String>> batches = new ArrayList<>();
+        for (int i = 0; i < needCodes.size(); i += OR_BATCH_SIZE) {
+            batches.add(new ArrayList<>(needCodes.subList(i, Math.min(needCodes.size(), i + OR_BATCH_SIZE))));
+        }
+
+        final AtomicBoolean changed = new AtomicBoolean(false);
+        final CountDownLatch latch = new CountDownLatch(batches.size());
+        ExecutorService pool = Executors.newFixedThreadPool(3);
+        for (final List<String> batchCodes : batches) {
+            pool.execute(() -> {
+                try {
+                    StringBuilder qSb = new StringBuilder("site:jable.tv ");
+                    if (batchCodes.size() == 1) {
+                        qSb.append('"').append(batchCodes.get(0)).append('"');
+                    } else {
+                        qSb.append('(');
+                        for (int i = 0; i < batchCodes.size(); i++) {
+                            if (i > 0) qSb.append(" OR ");
+                            qSb.append('"').append(batchCodes.get(i)).append('"');
+                        }
+                        qSb.append(')');
+                    }
+                    qSb.append(" (\"上市於\" OR \"発売された\")");
+                    String query = qSb.toString();
+
+                    EngineQueryResult qRes = null;
+                    if (hasConfiguredApi(cfg)) {
+                        qRes = queryConfiguredApi(query, cfg, diag);
+                    }
+                    if (qRes == null || !qRes.cleanSuccess) {
+                        qRes = queryYahooJapan(query, diag);
+                    }
+                    if (qRes == null || !qRes.cleanSuccess) {
+                        qRes = queryBingGlobal(query, diag);
+                    }
+                    if (qRes == null || !qRes.cleanSuccess) return;
+
+                    long now = System.currentTimeMillis();
+                    for (String code : batchCodes) {
+                        PublishInfo exact = findExactListingDateInHits(qRes.hits, code, now);
+                        IndexRecord rec = CACHE.get(code);
+                        if (exact != null) {
+                            if (rec != null) {
+                                rec.jablePublishedText = exact.displayText;
+                                rec.jablePublishedMs = exact.estimatedPublishMs;
+                                rec.listingDateChecked = true;
+                            }
+                            List<Models.VideoItem> bucket = needMap.get(code);
+                            if (bucket != null) {
+                                for (Models.VideoItem vi : bucket) {
+                                    vi.jablePublishedText = exact.displayText;
+                                    vi.jableAgeDays = exact.ageDays;
+                                }
+                            }
+                            changed.set(true);
+                        } else if (rec != null) {
+                            rec.listingDateChecked = true;
+                            changed.set(true);
+                        }
+                    }
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+        try {
+            latch.await(90, TimeUnit.SECONDS);
+        } catch (InterruptedException ignored) {
+        } finally {
+            pool.shutdownNow();
+        }
+        return changed.get();
+    }
+
+    private static PublishInfo findExactListingDateInHits(List<SearchHit> hits, String codeUpper, long now) {
+        if (hits == null || hits.isEmpty() || codeUpper == null) return null;
+        String codeLower = codeUpper.toLowerCase(Locale.US);
+        PublishInfo best = null;
+        for (SearchHit h : hits) {
+            if (h == null || h.slug == null) continue;
+            if (slugPriority(h.slug.toLowerCase(Locale.US), codeLower) == Integer.MAX_VALUE) continue;
+            PublishInfo pi = extractJablePublishInfo(h.snippet, h.apiDate, now);
+            if (pi != null && pi.confidence >= 3 && isExactCalendarDate(pi.displayText)) {
+                if (best == null || pi.confidence > best.confidence) {
+                    best = pi;
+                    if (best.confidence >= 4) return best;
+                }
+            }
+        }
+        return best;
     }
 
     /**
@@ -786,12 +918,20 @@ public class JableIndexVerifier {
 
         if (rec.verified) {
             diag.liveVerified.set(1);
+            if (isExactCalendarDate(rec.jablePublishedText)) {
+                rec.listingDateChecked = true;
+            }
         } else {
             diag.liveUnverified.set(1);
         }
         CACHE.put(code, rec);
-        persistCache(ctx);
         applyRecord(item, rec);
+        if (rec.verified && !isExactCalendarDate(item.jablePublishedText)) {
+            List<Models.VideoItem> one = new ArrayList<>();
+            one.add(item);
+            backfillListingDates(one, cfg, diag);
+        }
+        persistCache(ctx);
         lastDiagnosticReport = diag.buildReport();
         return true;
     }
@@ -818,7 +958,24 @@ public class JableIndexVerifier {
                     item.summary = rec.snippet;
                 }
             }
-            if (rec.jablePublishedMs > 0L) {
+            // Seamless upgrade: if cached snippet already contains exact 上市於 / 発売された YYYY-MM-DD, prefer it over relative label!
+            boolean upgraded = false;
+            if (!isExactCalendarDate(rec.jablePublishedText) && rec.snippet != null && !rec.snippet.isEmpty()) {
+                Matcher lm = RX_LABELED_ISO_DATE.matcher(rec.snippet);
+                if (lm.find()) {
+                    Date ldt = tryBuildYmd(lm.group(1), lm.group(2), lm.group(3));
+                    if (ldt != null) {
+                        PublishInfo exact = buildDatePublishInfo(ldt, System.currentTimeMillis(), 4);
+                        item.jablePublishedText = exact.displayText;
+                        item.jableAgeDays = exact.ageDays;
+                        rec.jablePublishedText = exact.displayText;
+                        rec.jablePublishedMs = exact.estimatedPublishMs;
+                        rec.listingDateChecked = true;
+                        upgraded = true;
+                    }
+                }
+            }
+            if (!upgraded && rec.jablePublishedMs > 0L) {
                 int effDays = (int) Math.max(0L, (System.currentTimeMillis() - rec.jablePublishedMs) / (24L * 60 * 60 * 1000L));
                 int deltaSinceCheck = (int) Math.max(0L, (System.currentTimeMillis() - rec.checkedAtMs) / (24L * 60 * 60 * 1000L));
                 item.jableAgeDays = effDays;
@@ -828,7 +985,7 @@ public class JableIndexVerifier {
                 } else {
                     item.jablePublishedText = formatAgeDaysLabel(effDays);
                 }
-            } else {
+            } else if (!upgraded) {
                 PublishInfo pi = extractJablePublishInfo(rec.snippet, rec.jablePublishedText, rec.checkedAtMs);
                 if (pi != null) {
                     item.jablePublishedText = pi.displayText;

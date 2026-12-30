@@ -1,23 +1,34 @@
 @echo off
 chcp 65001 >nul
-set CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe
+setlocal
+
+set "CSC=C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 if not exist "%CSC%" (
-    echo 未找到 .NET Framework 4.x 编译器: %CSC%
-    pause
+    echo Missing .NET Framework 4.x compiler: %CSC%
     exit /b 1
 )
-"%CSC%" /nologo /target:winexe /optimize+ /utf8output ^
+
+set "VER=%~1"
+if "%VER%"=="" set "VER=1.6.0"
+if /i "%VER:~0,1%"=="v" set "VER=%VER:~1%"
+
+set "OUT_EXE=%~dp0JableTracker-v%VER%.exe"
+
+echo Building J助手 Windows v%VER% ...
+"%CSC%" /nologo /target:winexe /optimize+ /utf8output /warn:4 ^
   /win32icon:"%~dp0src\app.ico" ^
-  /out:"%~dp0JableTop20新片助手.exe" ^
+  /out:"%OUT_EXE%" ^
   /r:System.dll ^
   /r:System.Core.dll ^
   /r:System.Drawing.dll ^
   /r:System.Windows.Forms.dll ^
   /r:System.Web.Extensions.dll ^
-  "%~dp0src\JableTop20Tracker.cs"
+  "%~dp0src\*.cs"
+
 if %errorlevel% neq 0 (
-    echo 编译失败！
-    pause
+    echo Build failed!
     exit /b 1
 )
-echo 编译成功: %~dp0JableTop20新片助手.exe
+
+echo Build succeeded: %OUT_EXE%
+endlocal

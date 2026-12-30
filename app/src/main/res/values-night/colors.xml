@@ -2,10 +2,16 @@
 <resources>
     <color name="brand_primary">#60A5FA</color>
     <color name="brand_on_primary">#0F172A</color>
-    <color name="badge_new_bg">#22C55E</color>
+    <color name="badge_new_bg">#15803D</color>
     <color name="badge_seen_bg">#475569</color>
     <color name="badge_reserve_bg">#F59E0B</color>
     <color name="badge_code_text">#38BDF8</color>
+    <color name="jable_badge_bg">#1D4ED8</color>
+    <color name="jable_sub_badge_bg">#6D28D9</color>
+    <color name="badge_text_on_color">#FFFFFF</color>
+    <color name="danger_red">#F87171</color>
+    <color name="favorite_gold">#FBBF24</color>
+    <color name="favorite_inactive">#64748B</color>
     <color name="actress_accent">#F472B6</color>
     <color name="surface_bg">#0F172A</color>
     <color name="card_bg">#1E293B</color>

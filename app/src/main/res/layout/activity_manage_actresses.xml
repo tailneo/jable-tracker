@@ -7,15 +7,23 @@
     android:background="@color/surface_bg"
     android:orientation="vertical">
 
-    <com.google.android.material.appbar.MaterialToolbar
-        android:id="@+id/manageToolbar"
+    <LinearLayout
+        android:id="@+id/manageHeaderContainer"
         android:layout_width="match_parent"
-        android:layout_height="?attr/actionBarSize"
+        android:layout_height="wrap_content"
         android:background="@color/card_bg"
         android:elevation="2dp"
-        app:navigationIcon="?attr/homeAsUpIndicator"
-        app:title="自定义追踪女优名单"
-        app:titleTextColor="@color/text_primary" />
+        android:orientation="vertical">
+
+        <com.google.android.material.appbar.MaterialToolbar
+            android:id="@+id/manageToolbar"
+            android:layout_width="match_parent"
+            android:layout_height="?attr/actionBarSize"
+            android:background="@color/card_bg"
+            app:navigationIcon="?attr/homeAsUpIndicator"
+            app:title="自定义追踪女优名单"
+            app:titleTextColor="@color/text_primary" />
+    </LinearLayout>
 
     <LinearLayout
         android:layout_width="match_parent"
@@ -33,9 +41,9 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="共 20 位女优（人数不限）"
+            android:text="共 20 位女优（可拖动 ≡ 排序）"
             android:textColor="@color/text_secondary"
-            android:textSize="13.5sp" />
+            android:textSize="13sp" />
 
         <com.google.android.material.button.MaterialButton
             android:id="@+id/btnResetDefault"

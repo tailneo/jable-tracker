@@ -10,16 +10,16 @@ import org.json.JSONObject;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -33,11 +33,11 @@ import okhttp3.Response;
 
 /**
  * Automatic Simplified Chinese localization for video titles and summaries:
- * - Converts Traditional Chinese (e.g. Jable TW/HK titles & snippets) to Simplified Chinese
- *   using Android ICU Transliterator (API 29+) with a built-in fallback mapping table (API 24-28).
- * - Translates Japanese text (detected via Hiragana/Katakana) to Simplified Chinese via
- *   multi-provider fallback endpoints, then normalizes to Simplified Chinese.
- * - Persists localized results locally in translation_cache.json to avoid redundant network calls.
+ * - Converts Traditional Chinese to Simplified Chinese using thread-safe Android ICU
+ *   Transliterator (API 29+) + built-in fallback table (API 24-28).
+ * - Batches up to 8 Japanese titles/snippets per newline-joined translate request (~8x fewer calls).
+ * - Chunks long texts (>400 chars) instead of truncating at 450 chars.
+ * - Persists localized results atomically in translation_cache.json with a bounded LRU cache (2,500).
  */
 public class TextLocalizer {
 
@@ -47,22 +47,32 @@ public class TextLocalizer {
 
     private static final String CACHE_FILE = "translation_cache.json";
     private static final int MAX_CACHE_ENTRIES = 2500;
+    private static final int BATCH_SIZE = 8;
+    private static final int MAX_CHUNK_CHARS = 400;
+    private static final int MAX_BATCH_JOINED_CHARS = 1400;
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
             .connectTimeout(8, TimeUnit.SECONDS)
-            .readTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(12, TimeUnit.SECONDS)
             .followRedirects(true)
             .build();
 
     private static final String UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
-    private static final ConcurrentHashMap<String, String> CACHE = new ConcurrentHashMap<>();
+    private static final Map<String, String> CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<String, String>(256, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, String> eldest) {
+                    return size() > MAX_CACHE_ENTRIES;
+                }
+            }
+    );
     private static final AtomicBoolean CACHE_LOADED = new AtomicBoolean(false);
     private static final Object DISK_LOCK = new Object();
+    private static final Object ICU_LOCK = new Object();
     private static volatile Object icuT2S = null;
     private static volatile boolean icuInitTried = false;
 
-    // Fallback Traditional -> Simplified mapping table for API 24-28 (each entry is a 2-char "繁简" pair)
     private static final Map<Character, Character> TRAD_TO_SIMP = buildTradToSimpMap();
 
     private static Map<Character, Character> buildTradToSimpMap() {
@@ -179,15 +189,17 @@ public class TextLocalizer {
         synchronized (DISK_LOCK) {
             if (CACHE_LOADED.get()) return;
             try {
-                File f = new File(ctx.getFilesDir(), CACHE_FILE);
+                File f = new File(ctx.getApplicationContext().getFilesDir(), CACHE_FILE);
                 if (f.exists()) {
                     String json = readFileText(f);
                     JSONObject root = new JSONObject(json);
                     Iterator<String> keys = root.keys();
-                    while (keys.hasNext()) {
-                        String k = keys.next();
-                        String v = root.optString(k, "");
-                        if (!v.isEmpty()) CACHE.put(k, v);
+                    synchronized (CACHE) {
+                        while (keys.hasNext()) {
+                            String k = keys.next();
+                            String v = root.optString(k, "");
+                            if (!v.isEmpty()) CACHE.put(k, v);
+                        }
                     }
                 }
             } catch (Exception ignored) {
@@ -202,17 +214,48 @@ public class TextLocalizer {
         synchronized (DISK_LOCK) {
             try {
                 JSONObject root = new JSONObject();
-                int count = 0;
-                for (Map.Entry<String, String> e : CACHE.entrySet()) {
-                    root.put(e.getKey(), e.getValue());
-                    if (++count >= MAX_CACHE_ENTRIES) break;
+                synchronized (CACHE) {
+                    int count = 0;
+                    for (Map.Entry<String, String> e : CACHE.entrySet()) {
+                        root.put(e.getKey(), e.getValue());
+                        if (++count >= MAX_CACHE_ENTRIES) break;
+                    }
                 }
-                File f = new File(ctx.getFilesDir(), CACHE_FILE);
-                try (FileOutputStream fos = new FileOutputStream(f)) {
-                    fos.write(root.toString().getBytes(StandardCharsets.UTF_8));
-                }
+                File f = new File(ctx.getApplicationContext().getFilesDir(), CACHE_FILE);
+                WatchlistStore.writeTextAtomic(f, root.toString());
             } catch (Exception ignored) {
             }
+        }
+    }
+
+    public static int clearCache(Context ctx) {
+        ensureCacheLoaded(ctx);
+        int removed;
+        synchronized (CACHE) {
+            removed = CACHE.size();
+            CACHE.clear();
+        }
+        if (ctx != null) {
+            synchronized (DISK_LOCK) {
+                File f = new File(ctx.getApplicationContext().getFilesDir(), CACHE_FILE);
+                if (f.exists()) f.delete();
+                File tmp = new File(ctx.getApplicationContext().getFilesDir(), CACHE_FILE + ".tmp");
+                if (tmp.exists()) tmp.delete();
+            }
+        }
+        return removed;
+    }
+
+    public static long getCacheSizeBytes(Context ctx) {
+        if (ctx == null) return 0L;
+        File f = new File(ctx.getApplicationContext().getFilesDir(), CACHE_FILE);
+        return f.exists() ? f.length() : 0L;
+    }
+
+    public static int getCacheCount(Context ctx) {
+        ensureCacheLoaded(ctx);
+        synchronized (CACHE) {
+            return CACHE.size();
         }
     }
 
@@ -222,11 +265,21 @@ public class TextLocalizer {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             try {
                 if (!icuInitTried) {
-                    icuInitTried = true;
-                    icuT2S = Transliterator.getInstance("Traditional-Simplified");
+                    synchronized (ICU_LOCK) {
+                        if (!icuInitTried) {
+                            try {
+                                icuT2S = Transliterator.getInstance("Traditional-Simplified");
+                            } catch (Throwable ignored) {
+                                icuT2S = null;
+                            } finally {
+                                icuInitTried = true;
+                            }
+                        }
+                    }
                 }
-                if (icuT2S instanceof Transliterator) {
-                    out = ((Transliterator) icuT2S).transliterate(out);
+                Object tr = icuT2S;
+                if (tr instanceof Transliterator) {
+                    out = ((Transliterator) tr).transliterate(out);
                 }
             } catch (Throwable ignored) {
             }
@@ -244,7 +297,6 @@ public class TextLocalizer {
         if (text == null || text.isEmpty()) return false;
         for (int i = 0; i < text.length(); i++) {
             char c = text.charAt(i);
-            // Hiragana (3040-309F), Katakana (30A0-30FF), Halfwidth Katakana (FF66-FF9F)
             if ((c >= '\u3040' && c <= '\u309F')
                     || (c >= '\u30A0' && c <= '\u30FF')
                     || (c >= '\uFF66' && c <= '\uFF9F')) {
@@ -252,6 +304,20 @@ public class TextLocalizer {
             }
         }
         return false;
+    }
+
+    private static class PendingField {
+        final Models.VideoItem item;
+        final boolean isTitle;
+        final String rawNorm;
+        final String cacheKey;
+
+        PendingField(Models.VideoItem item, boolean isTitle, String rawNorm, String cacheKey) {
+            this.item = item;
+            this.isTitle = isTitle;
+            this.rawNorm = rawNorm;
+            this.cacheKey = cacheKey;
+        }
     }
 
     public static void localizeBatch(
@@ -265,30 +331,159 @@ public class TextLocalizer {
         final int total = items.size();
         final AtomicInteger done = new AtomicInteger(0);
         final AtomicBoolean dirty = new AtomicBoolean(false);
-        final CountDownLatch latch = new CountDownLatch(total);
-        ExecutorService pool = Executors.newFixedThreadPool(4);
 
-        for (final Models.VideoItem item : items) {
-            pool.execute(() -> {
-                try {
-                    if (item != null) {
-                        localizeSingleItem(item, dirty);
+        // Pass 1: Resolve all cached & non-Japanese texts instantaneously (0 network calls)
+        // and collect Japanese texts needing remote translation.
+        Map<String, List<PendingField>> byKey = new LinkedHashMap<>();
+        List<String> orderedKeys = new ArrayList<>();
+        Map<String, String> keyToText = new HashMap<>();
+
+        for (Models.VideoItem item : items) {
+            if (item == null) {
+                int d = done.incrementAndGet();
+                if (progressCb != null) progressCb.onProgress(d, total, "");
+                continue;
+            }
+            boolean needsNet = false;
+
+            String bestTitle = pickBestTitleSource(item);
+            if (!bestTitle.isEmpty()) {
+                String norm = normalizeSpaces(bestTitle);
+                String key = sha256Short(norm);
+                String cached = CACHE.get(key);
+                if (cached != null && !cached.isEmpty()) {
+                    item.translatedTitle = cached;
+                } else if (!containsJapanese(norm)) {
+                    String simp = toSimplifiedChinese(norm);
+                    CACHE.put(key, simp);
+                    dirty.set(true);
+                    item.translatedTitle = simp;
+                } else {
+                    needsNet = true;
+                    List<PendingField> list = byKey.get(key);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        byKey.put(key, list);
+                        orderedKeys.add(key);
+                        keyToText.put(key, norm);
                     }
-                } finally {
-                    int d = done.incrementAndGet();
-                    if (progressCb != null) {
-                        progressCb.onProgress(d, total, item != null ? item.code : "");
-                    }
-                    latch.countDown();
+                    list.add(new PendingField(item, true, norm, key));
                 }
-            });
+            }
+
+            String bestSummary = pickBestSummarySource(item, bestTitle);
+            if (!bestSummary.isEmpty()) {
+                String norm = normalizeSpaces(bestSummary);
+                String key = sha256Short(norm);
+                String cached = CACHE.get(key);
+                if (cached != null && !cached.isEmpty()) {
+                    if (!cached.equals(item.translatedTitle)) item.translatedSummary = cached;
+                } else if (!containsJapanese(norm)) {
+                    String simp = toSimplifiedChinese(norm);
+                    CACHE.put(key, simp);
+                    dirty.set(true);
+                    if (!simp.equals(item.translatedTitle)) item.translatedSummary = simp;
+                } else {
+                    needsNet = true;
+                    List<PendingField> list = byKey.get(key);
+                    if (list == null) {
+                        list = new ArrayList<>();
+                        byKey.put(key, list);
+                        orderedKeys.add(key);
+                        keyToText.put(key, norm);
+                    }
+                    list.add(new PendingField(item, false, norm, key));
+                }
+            }
+
+            if (!needsNet) {
+                int d = done.incrementAndGet();
+                if (progressCb != null) progressCb.onProgress(d, total, item.getSafeCode());
+            }
         }
 
-        try {
-            latch.await(90, TimeUnit.SECONDS);
-        } catch (InterruptedException ignored) {
-        } finally {
-            pool.shutdownNow();
+        // Pass 2: Group short Japanese strings into 8-item newline-joined batches; long ones translate chunked
+        if (!orderedKeys.isEmpty()) {
+            List<List<String>> batches = new ArrayList<>();
+            List<String> curBatch = new ArrayList<>();
+            int curChars = 0;
+
+            for (String key : orderedKeys) {
+                String txt = keyToText.get(key);
+                if (txt == null) continue;
+                if (txt.length() > MAX_CHUNK_CHARS) {
+                    if (!curBatch.isEmpty()) {
+                        batches.add(curBatch);
+                        curBatch = new ArrayList<>();
+                        curChars = 0;
+                    }
+                    List<String> single = new ArrayList<>(1);
+                    single.add(key);
+                    batches.add(single);
+                } else {
+                    if (curBatch.size() >= BATCH_SIZE
+                            || (curChars + txt.length() + 1 > MAX_BATCH_JOINED_CHARS && !curBatch.isEmpty())) {
+                        batches.add(curBatch);
+                        curBatch = new ArrayList<>();
+                        curChars = 0;
+                    }
+                    curBatch.add(key);
+                    curChars += txt.length() + 1;
+                }
+            }
+            if (!curBatch.isEmpty()) batches.add(curBatch);
+
+            final CountDownLatch latch = new CountDownLatch(batches.size());
+            ExecutorService pool = Executors.newFixedThreadPool(4);
+
+            for (final List<String> batchKeys : batches) {
+                pool.execute(() -> {
+                    try {
+                        Map<String, String> translatedMap = translateBatchKeys(batchKeys, keyToText);
+                        for (String key : batchKeys) {
+                            String tr = translatedMap.get(key);
+                            String raw = keyToText.get(key);
+                            String finalVal;
+                            if (tr != null && !tr.trim().isEmpty()) {
+                                finalVal = toSimplifiedChinese(tr.trim());
+                                CACHE.put(key, finalVal);
+                                dirty.set(true);
+                            } else {
+                                finalVal = toSimplifiedChinese(raw);
+                            }
+                            List<PendingField> targets = byKey.get(key);
+                            if (targets != null) {
+                                for (PendingField pf : targets) {
+                                    if (pf.isTitle) {
+                                        pf.item.translatedTitle = finalVal;
+                                    } else {
+                                        if (!finalVal.equals(pf.item.translatedTitle)) {
+                                            pf.item.translatedSummary = finalVal;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        int d = Math.min(total, done.addAndGet(Math.max(1, batchKeys.size() / 2)));
+                        if (progressCb != null) {
+                            String code = "";
+                            List<PendingField> first = byKey.get(batchKeys.get(0));
+                            if (first != null && !first.isEmpty()) code = first.get(0).item.getSafeCode();
+                            progressCb.onProgress(d, total, code);
+                        }
+                        latch.countDown();
+                    }
+                });
+            }
+
+            try {
+                latch.await(90, TimeUnit.SECONDS);
+            } catch (InterruptedException ignored) {
+            } finally {
+                pool.shutdownNow();
+            }
+            if (progressCb != null) progressCb.onProgress(total, total, "完成");
         }
 
         if (dirty.get()) {
@@ -296,19 +491,106 @@ public class TextLocalizer {
         }
     }
 
-    private static void localizeSingleItem(Models.VideoItem item, AtomicBoolean cacheDirty) {
-        String bestTitle = pickBestTitleSource(item);
-        if (!bestTitle.isEmpty()) {
-            item.translatedTitle = localizeText(bestTitle, cacheDirty);
+    private static Map<String, String> translateBatchKeys(List<String> keys, Map<String, String> keyToText) {
+        Map<String, String> out = new HashMap<>();
+        if (keys.size() == 1) {
+            String k = keys.get(0);
+            String tr = translateJaToZhCn(keyToText.get(k));
+            if (tr != null && !tr.isEmpty()) out.put(k, tr);
+            return out;
         }
 
-        String bestSummary = pickBestSummarySource(item, bestTitle);
-        if (!bestSummary.isEmpty()) {
-            String locSum = localizeText(bestSummary, cacheDirty);
-            if (!locSum.equals(item.translatedTitle)) {
-                item.translatedSummary = locSum;
+        // Build newline-joined batch
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < keys.size(); i++) {
+            if (i > 0) sb.append('\n');
+            String line = keyToText.get(keys.get(i));
+            if (line == null) line = "";
+            sb.append(line.replace('\r', ' ').replace('\n', ' ').trim());
+        }
+
+        String batchResult = translateSingleChunk(sb.toString());
+        if (batchResult != null && !batchResult.isEmpty()) {
+            String[] lines = batchResult.split("\\r?\\n");
+            if (lines.length == keys.size()) {
+                boolean allNonEmpty = true;
+                for (String l : lines) {
+                    if (l.trim().isEmpty()) {
+                        allNonEmpty = false;
+                        break;
+                    }
+                }
+                if (allNonEmpty) {
+                    for (int i = 0; i < keys.size(); i++) {
+                        out.put(keys.get(i), lines[i].trim());
+                    }
+                    return out;
+                }
             }
         }
+
+        // Fallback: translate items individually if batch line count mismatched or failed
+        for (String k : keys) {
+            String tr = translateJaToZhCn(keyToText.get(k));
+            if (tr != null && !tr.isEmpty()) {
+                out.put(k, tr);
+            }
+        }
+        return out;
+    }
+
+    public static String localizeSingleText(Context ctx, String raw) {
+        return localizeSingleText(ctx, raw, false);
+    }
+
+    public static String localizeSingleText(Context ctx, String raw, boolean forceRefresh) {
+        if (raw == null || raw.trim().isEmpty()) return "";
+        ensureCacheLoaded(ctx);
+        String norm = raw.trim().replaceAll("[ \\t]+", " ");
+        String key = sha256Short(norm);
+        if (!forceRefresh) {
+            String cached = CACHE.get(key);
+            if (cached != null && !cached.isEmpty()) return cached;
+        }
+        if (!containsJapanese(norm)) {
+            String simp = toSimplifiedChinese(norm);
+            CACHE.put(key, simp);
+            persistCache(ctx);
+            return simp;
+        }
+        String translated = translateJaToZhCn(norm);
+        if (translated != null && !translated.trim().isEmpty()) {
+            String simp = toSimplifiedChinese(translated.trim());
+            CACHE.put(key, simp);
+            persistCache(ctx);
+            return simp;
+        }
+        return toSimplifiedChinese(norm);
+    }
+
+    public static void forceLocalizeItem(Context ctx, Models.VideoItem item) {
+        if (item == null) return;
+        ensureCacheLoaded(ctx);
+        String bestTitle = pickBestTitleSource(item);
+        if (!bestTitle.isEmpty()) {
+            String loc = localizeSingleText(ctx, normalizeSpaces(bestTitle), true);
+            if (!loc.isEmpty()) item.translatedTitle = loc;
+        }
+        String bestSummary = pickBestSummarySource(item, bestTitle);
+        if (!bestSummary.isEmpty()) {
+            String loc = localizeSingleText(ctx, normalizeSpaces(bestSummary), true);
+            if (!loc.isEmpty() && !loc.equals(item.translatedTitle)) {
+                item.translatedSummary = loc;
+            }
+        }
+        if (item.dmmIntroJp != null && !item.dmmIntroJp.trim().isEmpty()) {
+            String locIntro = localizeSingleText(ctx, item.dmmIntroJp.trim(), true);
+            if (!locIntro.isEmpty()) item.dmmIntroZh = locIntro;
+        }
+    }
+
+    private static String normalizeSpaces(String s) {
+        return s == null ? "" : s.replaceAll("\\s+", " ").trim();
     }
 
     private static String pickBestTitleSource(Models.VideoItem item) {
@@ -319,7 +601,6 @@ public class TextLocalizer {
             if (dt.isEmpty() || (!jtTruncated && jt.length() >= 6)) {
                 return jt;
             }
-            // If Jable title has no Japanese kana (pure Chinese title) and is reasonably complete, prefer it
             if (!containsJapanese(jt) && jt.length() >= 10) {
                 return jt;
             }
@@ -347,49 +628,72 @@ public class TextLocalizer {
         return combined;
     }
 
-    private static String localizeText(String raw, AtomicBoolean cacheDirty) {
-        if (raw == null) return "";
-        String norm = raw.replaceAll("\\s+", " ").trim();
-        if (norm.isEmpty()) return "";
-
-        String key = sha256Short(norm);
-        String cached = CACHE.get(key);
-        if (cached != null && !cached.isEmpty()) {
-            return cached;
+    /**
+     * Translates arbitrary-length Japanese text by chunking along sentence/paragraph boundaries
+     * (<= 400 chars per chunk) instead of truncating at 450 chars.
+     */
+    private static String translateJaToZhCn(String text) {
+        if (text == null || text.trim().isEmpty()) return null;
+        if (text.length() <= MAX_CHUNK_CHARS) {
+            return translateSingleChunk(text);
         }
 
-        if (!containsJapanese(norm)) {
-            String simp = toSimplifiedChinese(norm);
-            CACHE.put(key, simp);
-            cacheDirty.set(true);
-            return simp;
+        List<String> chunks = splitIntoChunks(text, MAX_CHUNK_CHARS);
+        StringBuilder out = new StringBuilder();
+        boolean anyTranslated = false;
+        for (int i = 0; i < chunks.size(); i++) {
+            String chunk = chunks.get(i);
+            String tr = translateSingleChunk(chunk);
+            if (tr != null && !tr.trim().isEmpty()) {
+                anyTranslated = true;
+                if (out.length() > 0) out.append('\n');
+                out.append(tr.trim());
+            } else {
+                if (out.length() > 0) out.append('\n');
+                out.append(chunk);
+            }
         }
-
-        String translated = translateJaToZhCn(norm);
-        if (translated != null && !translated.trim().isEmpty()) {
-            String simp = toSimplifiedChinese(translated.trim());
-            CACHE.put(key, simp);
-            cacheDirty.set(true);
-            return simp;
-        }
-
-        // Network failed: return best-effort Simplified conversion without caching untranslated Japanese
-        return toSimplifiedChinese(norm);
+        return anyTranslated ? out.toString() : null;
     }
 
-    private static String translateJaToZhCn(String text) {
-        String clipped = text.length() > 450 ? text.substring(0, 450) : text;
-        String encoded = urlEncode(clipped);
-
-        // Provider 1: Google clients5 (dict-chrome-ex)
-        try {
-            String body = httpGet("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN&q=" + encoded);
-            String parsed = parseGoogleClients5(body);
-            if (!parsed.isEmpty()) return parsed;
-        } catch (Exception ignored) {
+    private static List<String> splitIntoChunks(String text, int maxLen) {
+        List<String> chunks = new ArrayList<>();
+        int start = 0;
+        int len = text.length();
+        while (start < len) {
+            int end = Math.min(len, start + maxLen);
+            if (end < len) {
+                int split = -1;
+                for (int i = end; i > start + maxLen / 2; i--) {
+                    char c = text.charAt(i - 1);
+                    if (c == '\n' || c == '。' || c == '！' || c == '？' || c == '!' || c == '?' || c == '.') {
+                        split = i;
+                        break;
+                    }
+                }
+                if (split == -1) {
+                    for (int i = end; i > start + maxLen / 2; i--) {
+                        char c = text.charAt(i - 1);
+                        if (c == '、' || c == ',' || c == '，' || c == ' ') {
+                            split = i;
+                            break;
+                        }
+                    }
+                }
+                if (split > start) end = split;
+            }
+            String part = text.substring(start, end).trim();
+            if (!part.isEmpty()) chunks.add(part);
+            start = end;
         }
+        return chunks;
+    }
 
-        // Provider 2: Google gtx translate_a/single
+    private static String translateSingleChunk(String text) {
+        if (text == null || text.trim().isEmpty()) return null;
+        String encoded = urlEncode(text);
+
+        // Provider 1: Google gtx translate_a/single (preserves newlines cleanly for batching!)
         try {
             String body = httpGet("https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=zh-CN&dt=t&q=" + encoded);
             String parsed = parseGoogleSingle(body);
@@ -397,12 +701,22 @@ public class TextLocalizer {
         } catch (Exception ignored) {
         }
 
-        // Provider 3: MyMemory free translation API
+        // Provider 2: Google clients5 (dict-chrome-ex)
         try {
-            String body = httpGet("https://api.mymemory.translated.net/get?q=" + encoded + "&langpair=ja|zh-CN");
-            String parsed = parseMyMemory(body);
+            String body = httpGet("https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=auto&tl=zh-CN&q=" + encoded);
+            String parsed = parseGoogleClients5(body);
             if (!parsed.isEmpty()) return parsed;
         } catch (Exception ignored) {
+        }
+
+        // Provider 3: MyMemory free translation API (single-line only)
+        if (!text.contains("\n") && text.length() <= 450) {
+            try {
+                String body = httpGet("https://api.mymemory.translated.net/get?q=" + encoded + "&langpair=ja|zh-CN");
+                String parsed = parseMyMemory(body);
+                if (!parsed.isEmpty()) return parsed;
+            } catch (Exception ignored) {
+            }
         }
 
         return null;

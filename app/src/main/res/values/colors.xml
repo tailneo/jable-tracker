@@ -6,6 +6,12 @@
     <color name="badge_seen_bg">#64748B</color>
     <color name="badge_reserve_bg">#D97706</color>
     <color name="badge_code_text">#2563EB</color>
+    <color name="jable_badge_bg">#2563EB</color>
+    <color name="jable_sub_badge_bg">#7C3AED</color>
+    <color name="badge_text_on_color">#FFFFFF</color>
+    <color name="danger_red">#DC2626</color>
+    <color name="favorite_gold">#F59E0B</color>
+    <color name="favorite_inactive">#94A3B8</color>
     <color name="actress_accent">#DB2777</color>
     <color name="surface_bg">#F8FAFC</color>
     <color name="card_bg">#FFFFFF</color>

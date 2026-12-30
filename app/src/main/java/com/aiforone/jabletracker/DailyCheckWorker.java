@@ -1,14 +1,18 @@
 package com.aiforone.jabletracker;
 
+import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 
 import androidx.annotation.NonNull;
 import androidx.core.app.NotificationCompat;
+import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import androidx.work.Constraints;
 import androidx.work.ExistingPeriodicWorkPolicy;
 import androidx.work.NetworkType;
@@ -20,6 +24,7 @@ import androidx.work.WorkerParameters;
 import java.util.ArrayList;
 import java.util.Calendar;
 import java.util.List;
+import java.util.Locale;
 import java.util.concurrent.TimeUnit;
 
 public class DailyCheckWorker extends Worker {
@@ -45,19 +50,26 @@ public class DailyCheckWorker extends Worker {
                 if (it.isNew) fresh.add(it);
             }
             if (!fresh.isEmpty()) {
-                for (Models.VideoItem it : fresh) {
-                    wl.seenCodes.add(it.code);
-                }
-                WatchlistStore.save(ctx, wl);
-
-                sendNotification(ctx, fresh);
+                // Deliver notifications FIRST before marking items seen!
+                boolean notifSent = sendNotification(ctx, fresh);
+                boolean wechatSent = false;
 
                 if (cfg.channel != null && !"none".equals(cfg.channel)
                         && cfg.tokenOrUrl != null && !cfg.tokenOrUrl.trim().isEmpty()) {
                     try {
-                        WeChatPusher.push(cfg, fresh);
+                        WeChatPusher.push(cfg, fresh, "顶级施法材料");
+                        wechatSent = true;
                     } catch (Exception ignored) {
                     }
+                }
+
+                // Only mark items seen if at least one delivery channel succeeded (never silently lose items!)
+                if (notifSent || wechatSent) {
+                    for (Models.VideoItem it : fresh) {
+                        String code = it.getSafeCode();
+                        if (!code.isEmpty()) wl.seenCodes.add(code.toUpperCase(Locale.US));
+                    }
+                    WatchlistStore.save(ctx, wl);
                 }
             }
             return Result.success();
@@ -66,9 +78,19 @@ public class DailyCheckWorker extends Worker {
         }
     }
 
-    private static void sendNotification(Context ctx, List<Models.VideoItem> fresh) {
+    private static boolean sendNotification(Context ctx, List<Models.VideoItem> fresh) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (ContextCompat.checkSelfPermission(ctx, Manifest.permission.POST_NOTIFICATIONS)
+                    != PackageManager.PERMISSION_GRANTED) {
+                return false;
+            }
+        }
+        if (!NotificationManagerCompat.from(ctx).areNotificationsEnabled()) {
+            return false;
+        }
+
         NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
+        if (nm == null) return false;
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             NotificationChannel ch = new NotificationChannel(
@@ -84,7 +106,7 @@ public class DailyCheckWorker extends Worker {
         int lim = Math.min(fresh.size(), 4);
         for (int i = 0; i < lim; i++) {
             if (i > 0) summary.append("、");
-            summary.append(fresh.get(i).actressName).append(" ").append(fresh.get(i).code);
+            summary.append(fresh.get(i).actressName).append(" ").append(fresh.get(i).getSafeCode());
         }
         if (fresh.size() > lim) summary.append(" 等");
 
@@ -104,7 +126,12 @@ public class DailyCheckWorker extends Worker {
                 .setContentIntent(pi)
                 .setAutoCancel(true);
 
-        nm.notify(2026, nb.build());
+        try {
+            nm.notify(2026, nb.build());
+            return true;
+        } catch (SecurityException se) {
+            return false;
+        }
     }
 
     public static void updateSchedule(Context ctx, boolean enabled) {

@@ -4,6 +4,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
@@ -20,6 +21,8 @@ import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
 import androidx.core.content.FileProvider;
+import androidx.lifecycle.Lifecycle;
+import androidx.lifecycle.LifecycleEventObserver;
 
 import com.google.android.material.button.MaterialButton;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
@@ -31,6 +34,7 @@ import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.util.Locale;
@@ -50,11 +54,17 @@ import okhttp3.ResponseBody;
 public class AppUpdater {
 
     private static final long AUTO_CHECK_INTERVAL_MS = 12L * 60L * 60L * 1000L; // 12 hours
+    private static final String PREFS_NAME = "jable_tracker_prefs";
+    private static final String KEY_PENDING_APK = "pending_install_apk_path";
     private static final String INVITE_PREFIX = "JABLE-UPDATE::";
-    private static final Pattern INVITE_PATTERN = Pattern.compile("JABLE-UPDATE::([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)::([A-Za-z0-9_\\-]+)");
+    private static final Pattern INVITE_PATTERN = Pattern.compile("JABLE-UPDATE::([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)::([A-Za-z0-9_\\-]*)");
     private static final Pattern RAW_TOKEN_PATTERN = Pattern.compile("\\b(github_pat_[A-Za-z0-9_]+|ghp_[A-Za-z0-9_]+)\\b");
 
-    private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "AppUpdater");
+        t.setDaemon(true);
+        return t;
+    });
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private static final OkHttpClient HTTP = new OkHttpClient.Builder()
@@ -63,8 +73,6 @@ public class AppUpdater {
             .followRedirects(true)
             .followSslRedirects(true)
             .build();
-
-    private static volatile File pendingInstallApk = null;
 
     public static class ReleaseInfo {
         public String tagName;
@@ -88,8 +96,46 @@ public class AppUpdater {
         }
     }
 
+    private static boolean isActivityAlive(AppCompatActivity activity) {
+        return activity != null && !activity.isFinishing() && !activity.isDestroyed();
+    }
+
+    private static void savePendingApkPath(Context ctx, File apkFile) {
+        if (ctx == null) return;
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        if (apkFile == null) {
+            sp.edit().remove(KEY_PENDING_APK).apply();
+        } else {
+            sp.edit().putString(KEY_PENDING_APK, apkFile.getAbsolutePath()).apply();
+        }
+    }
+
+    private static File loadPendingApkFile(Context ctx) {
+        if (ctx == null) return null;
+        SharedPreferences sp = ctx.getApplicationContext().getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+        String path = sp.getString(KEY_PENDING_APK, "");
+        if (path == null || path.trim().isEmpty()) return null;
+        File f = new File(path);
+        if (!f.exists() || !isValidApkFile(f)) {
+            sp.edit().remove(KEY_PENDING_APK).apply();
+            return null;
+        }
+        return f;
+    }
+
+    private static boolean isValidApkFile(File f) {
+        if (f == null || !f.isFile() || f.length() < 1024L) return false;
+        try (FileInputStream fis = new FileInputStream(f)) {
+            byte[] magic = new byte[2];
+            int n = fis.read(magic);
+            return n == 2 && magic[0] == 'P' && magic[1] == 'K';
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     public static void checkOnLaunchIfNeeded(AppCompatActivity activity, Models.PushConfig config) {
-        if (config == null || !config.autoCheckUpdate) return;
+        if (!isActivityAlive(activity) || config == null || !config.autoCheckUpdate) return;
         String repo = normalizeRepo(config.githubRepo);
         if (repo.isEmpty()) return;
         long now = System.currentTimeMillis();
@@ -98,10 +144,11 @@ public class AppUpdater {
     }
 
     public static void resumePendingInstallIfAny(AppCompatActivity activity) {
-        File apk = pendingInstallApk;
-        if (apk == null || !apk.exists()) return;
+        if (!isActivityAlive(activity)) return;
+        File apk = loadPendingApkFile(activity);
+        if (apk == null) return;
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity.getPackageManager().canRequestPackageInstalls()) {
-            pendingInstallApk = null;
+            savePendingApkPath(activity, null);
             launchApkInstaller(activity, apk);
         }
     }
@@ -138,8 +185,8 @@ public class AppUpdater {
     private static void copyShareInvite(Context ctx, Models.PushConfig config) {
         String repo = normalizeRepo(config.githubRepo);
         String token = config.githubToken != null ? config.githubToken.trim() : "";
-        if (repo.isEmpty() || token.isEmpty()) {
-            Toast.makeText(ctx, "请先填写并保存 GitHub 仓库与只读 Token", Toast.LENGTH_SHORT).show();
+        if (repo.isEmpty()) {
+            Toast.makeText(ctx, "请先填写并保存 GitHub 仓库", Toast.LENGTH_SHORT).show();
             return;
         }
         String shareMsg = "【J助手 · 好友更新口令】\n"
@@ -153,6 +200,7 @@ public class AppUpdater {
     }
 
     public static void showRepoSettingsDialog(AppCompatActivity activity, Models.PushConfig config, boolean checkAfterSave) {
+        if (!isActivityAlive(activity)) return;
         int dp16 = dp(activity, 16);
         int dp10 = dp(activity, 10);
 
@@ -182,7 +230,7 @@ public class AppUpdater {
 
         TextInputLayout tilToken = new TextInputLayout(activity, null,
                 com.google.android.material.R.attr.textInputOutlinedStyle);
-        tilToken.setHint("私密更新密钥（粘贴 Token 或整段好友口令）");
+        tilToken.setHint("私密更新密钥（粘贴 Token 或整段好友口令，公开仓库可留空）");
         LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp2.topMargin = dp10;
@@ -210,7 +258,7 @@ public class AppUpdater {
             if (inv != null) {
                 if (!inv.repo.isEmpty()) etRepo.setText(inv.repo);
                 etToken.setText(inv.token);
-                Toast.makeText(activity, "已自动识别并填入更新密钥", Toast.LENGTH_SHORT).show();
+                Toast.makeText(activity, "已自动识别并填入更新配置", Toast.LENGTH_SHORT).show();
             } else {
                 Toast.makeText(activity, "剪贴板中未检测到有效口令或 Token", Toast.LENGTH_SHORT).show();
             }
@@ -229,7 +277,7 @@ public class AppUpdater {
         layout.addView(swAuto);
 
         TextView tvHint = new TextView(activity);
-        tvHint.setText("提示：私有仓库需填写只读更新密钥（Contents: Read-only）。你填好后可点「复制口令给朋友」，发给信任的朋友一键导入即可一起自动更新。");
+        tvHint.setText("提示：私有仓库需填写只读更新密钥（Contents: Read-only）。填好后可点「复制口令给朋友」一键分享。");
         tvHint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         tvHint.setTextColor(ContextCompat.getColor(activity, R.color.text_secondary));
         LinearLayout.LayoutParams lp4 = new LinearLayout.LayoutParams(
@@ -264,7 +312,7 @@ public class AppUpdater {
                 })
                 .setNegativeButton("取消", null);
 
-        if (config.githubToken != null && !config.githubToken.trim().isEmpty()) {
+        if (!normalizeRepo(config.githubRepo).isEmpty()) {
             builder.setNeutralButton("复制口令给朋友", (d, w) -> copyShareInvite(activity, config));
         }
 
@@ -272,13 +320,14 @@ public class AppUpdater {
     }
 
     private static void showPrivateInvitePrompt(AppCompatActivity activity, Models.PushConfig config) {
+        if (!isActivityAlive(activity)) return;
         ParsedInvite clipInv = detectInviteInClipboard(activity, config.githubRepo);
-        if (clipInv != null && !clipInv.token.isEmpty()) {
+        if (clipInv != null && !clipInv.repo.isEmpty()) {
             new MaterialAlertDialogBuilder(activity)
                     .setTitle("检测到好友更新口令")
-                    .setMessage("已从剪贴板识别到私密更新密钥（仓库：" + clipInv.repo + "），是否一键导入并检查最新版本？")
+                    .setMessage("已从剪贴板识别到更新源（仓库：" + clipInv.repo + "），是否一键导入并检查最新版本？")
                     .setPositiveButton("一键导入并检查", (d, w) -> {
-                        if (!clipInv.repo.isEmpty()) config.githubRepo = clipInv.repo;
+                        config.githubRepo = clipInv.repo;
                         config.githubToken = clipInv.token;
                         WatchlistStore.saveConfig(activity, config);
                         checkForUpdate(activity, config, true);
@@ -339,6 +388,7 @@ public class AppUpdater {
     }
 
     public static void checkForUpdate(AppCompatActivity activity, Models.PushConfig config, boolean manual) {
+        if (!isActivityAlive(activity)) return;
         String repo = normalizeRepo(config != null ? config.githubRepo : "");
         if (repo.isEmpty()) {
             if (manual) {
@@ -347,7 +397,6 @@ public class AppUpdater {
             return;
         }
 
-        // If user manually checks and hasn't configured a token yet, check if clipboard already has a friend invite!
         String currentToken = config != null && config.githubToken != null ? config.githubToken.trim() : "";
         if (manual && currentToken.isEmpty()) {
             ParsedInvite clipInv = detectInviteInClipboard(activity, repo);
@@ -362,16 +411,19 @@ public class AppUpdater {
         }
 
         final String token = currentToken;
+        final Context appCtx = activity.getApplicationContext();
 
         EXEC.execute(() -> {
             try {
                 ReleaseInfo info = fetchLatestRelease(repo, token);
-                config.lastUpdateCheckMs = System.currentTimeMillis();
-                WatchlistStore.saveConfig(activity, config);
+                long now = System.currentTimeMillis();
+                if (config != null) config.lastUpdateCheckMs = now;
+                // Update only lastUpdateCheckMs atomically so UI edits aren't overwritten!
+                WatchlistStore.updateLastUpdateCheckMs(appCtx, now);
 
                 boolean hasNew = compareVersions(info.cleanVersion, BuildConfig.VERSION_NAME) > 0;
                 MAIN.post(() -> {
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (!isActivityAlive(activity)) return;
                     if (hasNew) {
                         showUpdateAvailableDialog(activity, config, info);
                     } else if (manual) {
@@ -383,9 +435,7 @@ public class AppUpdater {
                                         + (token.isEmpty() ? "" : "\n模式：私密仓库自动更新已就绪"))
                                 .setPositiveButton("知道了", null)
                                 .setNeutralButton("更新设置", (d, w) -> showRepoSettingsDialog(activity, config, false));
-                        if (!token.isEmpty()) {
-                            b.setNegativeButton("复制口令给朋友", (d, w) -> copyShareInvite(activity, config));
-                        }
+                        b.setNegativeButton("复制口令给朋友", (d, w) -> copyShareInvite(activity, config));
                         b.show();
                     }
                 });
@@ -394,7 +444,7 @@ public class AppUpdater {
                     String errMsg = e.getMessage() != null ? e.getMessage() : "网络连接失败";
                     boolean looksPrivateNoToken = token.isEmpty() && errMsg.contains("HTTP 404");
                     MAIN.post(() -> {
-                        if (activity.isFinishing() || activity.isDestroyed()) return;
+                        if (!isActivityAlive(activity)) return;
                         if (looksPrivateNoToken) {
                             showPrivateInvitePrompt(activity, config);
                             return;
@@ -441,19 +491,29 @@ public class AppUpdater {
             info.body = obj.optString("body", "").trim();
             info.htmlUrl = obj.optString("html_url", "https://github.com/" + repo + "/releases");
 
+            // Prefer matching JableTracker-v*.apk; fallback to any .apk asset
             JSONArray assets = obj.optJSONArray("assets");
             if (assets != null) {
+                JSONObject preferredApk = null;
+                JSONObject fallbackApk = null;
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject a = assets.optJSONObject(i);
                     if (a == null) continue;
-                    String name = a.optString("name", "");
-                    if (name.toLowerCase(Locale.US).endsWith(".apk")) {
-                        info.apkName = name;
-                        info.apkDownloadUrl = a.optString("browser_download_url", "");
-                        info.apkApiUrl = a.optString("url", "");
-                        info.apkSize = a.optLong("size", 0L);
+                    String name = a.optString("name", "").trim();
+                    String lower = name.toLowerCase(Locale.US);
+                    if (!lower.endsWith(".apk")) continue;
+                    if (lower.startsWith("jabletracker-v")) {
+                        preferredApk = a;
                         break;
                     }
+                    if (fallbackApk == null) fallbackApk = a;
+                }
+                JSONObject chosen = preferredApk != null ? preferredApk : fallbackApk;
+                if (chosen != null) {
+                    info.apkName = chosen.optString("name", "");
+                    info.apkDownloadUrl = chosen.optString("browser_download_url", "");
+                    info.apkApiUrl = chosen.optString("url", "");
+                    info.apkSize = chosen.optLong("size", 0L);
                 }
             }
             if (info.cleanVersion.isEmpty()) {
@@ -464,6 +524,7 @@ public class AppUpdater {
     }
 
     private static void showUpdateAvailableDialog(AppCompatActivity activity, Models.PushConfig config, ReleaseInfo info) {
+        if (!isActivityAlive(activity)) return;
         String sizeStr = info.apkSize > 0
                 ? String.format(Locale.US, "（约 %.1f MB）", info.apkSize / (1024.0 * 1024.0))
                 : "";
@@ -492,6 +553,7 @@ public class AppUpdater {
     }
 
     private static void startDownloadAndInstall(AppCompatActivity activity, Models.PushConfig config, ReleaseInfo info) {
+        if (!isActivityAlive(activity)) return;
         int dp20 = dp(activity, 20);
         int dp12 = dp(activity, 12);
 
@@ -526,14 +588,26 @@ public class AppUpdater {
                     if (activeCall[0] != null) activeCall[0].cancel();
                 })
                 .create();
+
+        // Cancel & dismiss cleanly if Activity is destroyed mid-download
+        LifecycleEventObserver destroyObserver = (source, event) -> {
+            if (event == Lifecycle.Event.ON_DESTROY) {
+                cancelled.set(true);
+                if (activeCall[0] != null) activeCall[0].cancel();
+                if (dlg.isShowing()) dlg.dismiss();
+            }
+        };
+        activity.getLifecycle().addObserver(destroyObserver);
+        dlg.setOnDismissListener(d -> activity.getLifecycle().removeObserver(destroyObserver));
         dlg.show();
 
         final String token = config != null && config.githubToken != null ? config.githubToken.trim() : "";
+        final Context appCtx = activity.getApplicationContext();
 
         EXEC.execute(() -> {
             File outFile = null;
             try {
-                File dir = new File(activity.getCacheDir(), "updates");
+                File dir = new File(appCtx.getCacheDir(), "updates");
                 if (!dir.exists()) dir.mkdirs();
                 File[] oldFiles = dir.listFiles();
                 if (oldFiles != null) {
@@ -542,7 +616,9 @@ public class AppUpdater {
                     }
                 }
 
-                outFile = new File(dir, "jable-tracker-" + info.cleanVersion + ".apk");
+                String safeVer = info.cleanVersion.replaceAll("[^A-Za-z0-9._-]", "");
+                if (safeVer.isEmpty()) safeVer = "latest";
+                outFile = new File(dir, "jable-tracker-" + safeVer + ".apk");
 
                 boolean usePrivateApi = !token.isEmpty() && info.apkApiUrl != null && !info.apkApiUrl.isEmpty();
                 String dlUrl = usePrivateApi ? info.apkApiUrl : info.apkDownloadUrl;
@@ -583,7 +659,7 @@ public class AppUpdater {
                                 long curBytes = readTotal;
                                 long totBytes = total;
                                 MAIN.post(() -> {
-                                    if (!dlg.isShowing()) return;
+                                    if (!isActivityAlive(activity) || !dlg.isShowing()) return;
                                     if (totBytes > 0) {
                                         int pct = (int) Math.min(100, (curBytes * 100L) / totBytes);
                                         pb.setIndeterminate(false);
@@ -605,17 +681,22 @@ public class AppUpdater {
                     }
                 }
 
+                // Verify downloaded APK integrity (size > 0 & ZIP magic 'PK')
+                if (!isValidApkFile(outFile)) {
+                    throw new Exception("安装包校验失败（文件损坏或非有效 APK），请重试");
+                }
+
                 final File downloadedApk = outFile;
                 MAIN.post(() -> {
                     if (dlg.isShowing()) dlg.dismiss();
-                    if (activity.isFinishing() || activity.isDestroyed()) return;
+                    if (!isActivityAlive(activity)) return;
                     installOrRequestPermission(activity, downloadedApk);
                 });
             } catch (Exception e) {
                 if (outFile != null && outFile.exists()) outFile.delete();
                 MAIN.post(() -> {
                     if (dlg.isShowing()) dlg.dismiss();
-                    if (cancelled.get() || activity.isFinishing() || activity.isDestroyed()) return;
+                    if (cancelled.get() || !isActivityAlive(activity)) return;
                     new MaterialAlertDialogBuilder(activity)
                             .setTitle("下载更新失败")
                             .setMessage((e.getMessage() != null ? e.getMessage() : "网络中断")
@@ -629,8 +710,9 @@ public class AppUpdater {
     }
 
     private static void installOrRequestPermission(AppCompatActivity activity, File apkFile) {
+        if (!isActivityAlive(activity)) return;
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !activity.getPackageManager().canRequestPackageInstalls()) {
-            pendingInstallApk = apkFile;
+            savePendingApkPath(activity, apkFile);
             new MaterialAlertDialogBuilder(activity)
                     .setTitle("需要安装权限")
                     .setMessage("安装包已下载完成！首次在应用内升级需要开启「允许安装来自此来源的应用」，开启后返回本页面将自动开始安装。")
@@ -643,14 +725,19 @@ public class AppUpdater {
                             Toast.makeText(activity, "无法打开权限设置页：" + e.getMessage(), Toast.LENGTH_LONG).show();
                         }
                     })
-                    .setNegativeButton("取消", (d, w) -> pendingInstallApk = null)
+                    .setNegativeButton("取消", (d, w) -> savePendingApkPath(activity, null))
                     .show();
             return;
         }
+        savePendingApkPath(activity, null);
         launchApkInstaller(activity, apkFile);
     }
 
     private static void launchApkInstaller(Context ctx, File apkFile) {
+        if (!isValidApkFile(apkFile)) {
+            Toast.makeText(ctx, "安装包不存在或已损坏，请重新下载", Toast.LENGTH_LONG).show();
+            return;
+        }
         try {
             Uri uri = FileProvider.getUriForFile(ctx, ctx.getPackageName() + ".fileprovider", apkFile);
             Intent intent = new Intent(Intent.ACTION_VIEW);
@@ -681,26 +768,52 @@ public class AppUpdater {
         if (tag == null) return "";
         String s = tag.trim();
         if (s.startsWith("v") || s.startsWith("V")) s = s.substring(1);
-        int dash = s.indexOf('-');
-        if (dash > 0) s = s.substring(0, dash);
         return s.trim();
     }
 
+    /**
+     * SemVer-aware version comparison: 1.6.0-beta1 < 1.6.0, 1.6.0-beta1 < 1.6.0-rc1.
+     */
     public static int compareVersions(String v1, String v2) {
-        String[] a = stripVersionPrefix(v1).split("\\.");
-        String[] b = stripVersionPrefix(v2).split("\\.");
+        String s1 = stripVersionPrefix(v1);
+        String s2 = stripVersionPrefix(v2);
+
+        String core1 = s1;
+        String pre1 = "";
+        int dash1 = s1.indexOf('-');
+        if (dash1 > 0) {
+            core1 = s1.substring(0, dash1);
+            pre1 = s1.substring(dash1 + 1).trim().toLowerCase(Locale.US);
+        }
+
+        String core2 = s2;
+        String pre2 = "";
+        int dash2 = s2.indexOf('-');
+        if (dash2 > 0) {
+            core2 = s2.substring(0, dash2);
+            pre2 = s2.substring(dash2 + 1).trim().toLowerCase(Locale.US);
+        }
+
+        String[] a = core1.split("\\.");
+        String[] b = core2.split("\\.");
         int len = Math.max(a.length, b.length);
         for (int i = 0; i < len; i++) {
             int n1 = i < a.length ? parseIntSafe(a[i]) : 0;
             int n2 = i < b.length ? parseIntSafe(b[i]) : 0;
             if (n1 != n2) return Integer.compare(n1, n2);
         }
-        return 0;
+
+        // Equal numeric core: release (no pre-release) > pre-release
+        if (pre1.isEmpty() && pre2.isEmpty()) return 0;
+        if (pre1.isEmpty()) return 1;
+        if (pre2.isEmpty()) return -1;
+        return pre1.compareTo(pre2);
     }
 
     private static int parseIntSafe(String s) {
         try {
-            return Integer.parseInt(s.replaceAll("[^0-9]", ""));
+            String digits = s.replaceAll("[^0-9]", "");
+            return digits.isEmpty() ? 0 : Integer.parseInt(digits);
         } catch (Exception e) {
             return 0;
         }

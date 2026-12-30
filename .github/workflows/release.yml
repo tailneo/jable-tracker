@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: 'Release tag (e.g. v1.4.0)'
+        description: 'Release tag (e.g. v1.6.0)'
         required: true
-        default: 'v1.4.0'
+        default: 'v1.6.0'
 
 permissions:
   contents: write
@@ -99,25 +99,62 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Determine tag
+      - name: Determine tag and version
         id: meta
         shell: pwsh
         run: |
           $tag = if ("${{ github.event_name }}" -eq "workflow_dispatch") { "${{ github.event.inputs.tag_name }}" } else { "${{ github.ref_name }}" }
+          $ver = $tag -replace '^[vV]', ''
+          $cleanNum = ($ver -split '[^0-9.]')[0]
+          $parts = @($cleanNum.Split('.') | Where-Object { $_ -ne '' })
+          $maj = if ($parts.Count -ge 1) { $parts[0] } else { '1' }
+          $min = if ($parts.Count -ge 2) { $parts[1] } else { '0' }
+          $pat = if ($parts.Count -ge 3) { $parts[2] } else { '0' }
+          $asmVer = "$maj.$min.$pat.0"
           "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "asm_version=$asmVer" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Compile Windows portable EXE
+      - name: Inject version metadata & compile Windows portable EXE
         shell: pwsh
         run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          $asmVer = "${{ steps.meta.outputs.asm_version }}"
+          $verInfo = @"
+          using System.Reflection;
+
+          [assembly: AssemblyTitle("J助手")]
+          [assembly: AssemblyDescription("J助手 Windows 桌面端")]
+          [assembly: AssemblyProduct("J助手")]
+          [assembly: AssemblyVersion("$asmVer")]
+          [assembly: AssemblyFileVersion("$asmVer")]
+          [assembly: AssemblyInformationalVersion("$ver")]
+
+          namespace JableTop20Tracker
+          {
+              public static class AppMeta
+              {
+                  public const string Version = "$ver";
+                  public const string DefaultGitHubRepo = "tailneo/jable-tracker";
+              }
+          }
+          "@
+          $verInfoPath = Join-Path (Get-Location).Path "windows\src\VersionInfo.cs"
+          [System.IO.File]::WriteAllText($verInfoPath, $verInfo, [System.Text.UTF8Encoding]::new($false))
+
           $csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
           $outExe = "JableTracker-${{ steps.meta.outputs.tag }}.exe"
+          $csFiles = @(Get-ChildItem -Path "windows\src" -Filter "*.cs" | Sort-Object Name | ForEach-Object { $_.FullName })
+          if ($csFiles.Count -eq 0) { throw "No C# source files found under windows\src" }
           & $csc /nologo /target:winexe /optimize+ /utf8output `
             "/win32icon:windows\src\app.ico" `
             "/out:$outExe" `
             /r:System.dll /r:System.Core.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.Web.Extensions.dll `
-            "windows\src\JableTop20Tracker.cs"
+            @csFiles
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          Get-Item $outExe | Select-Object Name, Length
+          $item = Get-Item $outExe
+          $vi = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($item.FullName)
+          Write-Host "Built $($item.Name) ($($item.Length) bytes) FileVersion=$($vi.FileVersion) ProductVersion=$($vi.ProductVersion)"
 
       - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4

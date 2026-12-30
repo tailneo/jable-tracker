@@ -30,3 +30,7 @@ copy_github_secrets.ps1
 windows/*.exe
 windows/*.json
 windows/*.html
+windows/*.log
+windows/*.tmp
+windows/*.bak
+windows/covers/

@@ -21,17 +21,35 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
             android:lineSpacingExtra="4dp"
-            android:text="国产手机（小米/华为/OPPO/vivo）如需后台准时推送，请点下方按钮将本应用设为「无限制/允许后台运行」。"
+            android:text="国产手机（小米/华为/OPPO/vivo）如需后台准时推送，请点下方按钮允许通知并设为「无限制/允许后台运行」。"
             android:textColor="@color/text_secondary"
             android:textSize="12.5sp" />
 
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnBatterySettings"
-            style="@style/Widget.Material3.Button.OutlinedButton"
+        <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="10dp"
-            android:text="打开手机电池优化设置" />
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnNotifSettings"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="系统通知设置"
+                android:textSize="12.5sp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnBatterySettings"
+                style="@style/Widget.Material3.Button.OutlinedButton"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:text="电池优化设置"
+                android:textSize="12.5sp" />
+        </LinearLayout>
 
         <View
             android:layout_width="match_parent"
@@ -73,8 +91,16 @@
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:lineSpacingExtra="3dp"
-            android:text="PushPlus 填官网扫码获得的 token；Server酱 填 SendKey；企业微信填机器人完整 Webhook。"
+            android:text="PushPlus 填官网扫码获得的 token；Server酱 填 SendKey；企业微信填机器人完整 https:// Webhook。"
             android:textColor="@color/text_secondary"
             android:textSize="12sp" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnTestPush"
+            style="@style/Widget.Material3.Button.TonalButton"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="发送测试推送" />
     </LinearLayout>
 </ScrollView>

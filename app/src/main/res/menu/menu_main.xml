@@ -10,12 +10,28 @@
         android:title="全部标已看"
         app:showAsAction="never" />
     <item
+        android:id="@+id/action_seen_history"
+        android:title="已看记录管理"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_search_cache"
+        android:title="核验引擎与缓存管理"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/action_push_settings"
-        android:title="微信推送与定时"
+        android:title="微信推送与定时提醒"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_export_import"
+        android:title="导出 / 导入名单 (JSON)"
         app:showAsAction="never" />
     <item
         android:id="@+id/action_browser_settings"
         android:title="跳转浏览器设置"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/action_theme_settings"
+        android:title="主题外观设置"
         app:showAsAction="never" />
     <item
         android:id="@+id/action_check_update"

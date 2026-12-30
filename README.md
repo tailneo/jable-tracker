@@ -4,12 +4,12 @@
 
 ## 客户端下载
 
-当前最新版本：**[v1.6.8](https://github.com/tailneo/jable-tracker/releases/tag/v1.6.8)**（[查看全部历史版本 / 最新 Release](https://github.com/tailneo/jable-tracker/releases/latest)）
+当前最新版本：**[v1.6.9](https://github.com/tailneo/jable-tracker/releases/tag/v1.6.9)**（[查看全部历史版本 / 最新 Release](https://github.com/tailneo/jable-tracker/releases/latest)）
 
-| 平台 | 适用系统 | 安装包下载（v1.6.8） |
+| 平台 | 适用系统 | 安装包下载（v1.6.9） |
 | :--- | :--- | :--- |
-| **Android 手机端（APK）** | Android 7.0 – 15 | [J助手-v1.6.8.apk](https://github.com/tailneo/jable-tracker/releases/download/v1.6.8/JableTracker-v1.6.8.apk) |
-| **Windows 电脑端（EXE）** | Windows 10 / 11 | [J助手-v1.6.8.exe](https://github.com/tailneo/jable-tracker/releases/download/v1.6.8/JableTracker-v1.6.8.exe) |
+| **Android 手机端（APK）** | Android 7.0 – 15 | [J助手-v1.6.9.apk](https://github.com/tailneo/jable-tracker/releases/download/v1.6.9/JableTracker-v1.6.9.apk) |
+| **Windows 电脑端（EXE）** | Windows 10 / 11 | [J助手-v1.6.9.exe](https://github.com/tailneo/jable-tracker/releases/download/v1.6.9/JableTracker-v1.6.9.exe) |
 
 > 提示：所有安装包均保留完整版本号后缀；每次通过 GitHub Actions 发布新版本后，会自动将上方 `README.md` 中的带版本号直链同步更新为最新版本。
 

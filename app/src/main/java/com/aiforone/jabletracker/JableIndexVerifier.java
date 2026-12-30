@@ -221,14 +221,29 @@ public class JableIndexVerifier {
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern RX_REL_ZH_JA = Pattern.compile(
-            "(?<!\\d)(\\d{1,3})\\s*(分鐘|分钟|分|小時|小时|時間|时间|天|日|週|周|週間|個月|个月|ヶ月|か月|年)\\s*前"
+            "(?<!\\d)(\\d{1,3})\\s*(分鐘|分钟|分|小時|小时|時間|时间|星期|禮拜|礼拜|週間|周間|週|周|個月|个月|ヶ月|か月|天|日|年)\\s*前"
+    );
+    private static final Pattern RX_REL_ZH_JA_WITH_VIEWS = Pattern.compile(
+            "(?<!\\d)(\\d{1,3})\\s*(分鐘|分钟|分|小時|小时|時間|时间|星期|禮拜|礼拜|週間|周間|週|周|個月|个月|ヶ月|か月|天|日|年)\\s*前[\\s·•|]+(?:\\d{1,3}(?:[\\s,]\\d{3})+|\\d{3,})"
     );
     private static final Pattern RX_REL_EN = Pattern.compile(
             "\\b(\\d{1,3}|a|an)\\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\\s+ago\\b",
             Pattern.CASE_INSENSITIVE
     );
+    private static final Pattern RX_REL_EN_WITH_VIEWS = Pattern.compile(
+            "\\b(\\d{1,3}|a|an)\\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\\s+ago\\b[\\s·•|]+(?:\\d{1,3}(?:[\\s,]\\d{3})+|\\d{3,})",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern RX_LABELED_ISO_DATE = Pattern.compile(
+            "(?:上市[於于]|発売(?:された)?|released?(?:\\s+on)?|上傳[於于]|上传[于於])\\s*(\\d{4})[-/年](\\d{1,2})[-/月](\\d{1,2})日?",
+            Pattern.CASE_INSENSITIVE
+    );
     private static final Pattern RX_EXPLICIT_ISO_DATE = Pattern.compile(
             "(?:上市[於于]|発売(?:された)?|released?(?:\\s+on)?|上傳[於于]|上传[于於])?\\s*(\\d{4})[-/年](\\d{1,2})[-/月](\\d{1,2})日?",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern RX_JABLE_COMMENT_CUT = Pattern.compile(
+            "(?:Premium\\s+Sex|問題回報|問題フィードバック|Report\\s+Video|登入後即可留言|ログインした後コメント|Thank\\s+you!\\s+Your\\s+comment|留言\\s*\\(|コメント\\s*\\(|載入更多|もっと見る)",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -236,6 +251,74 @@ public class JableIndexVerifier {
         String displayText = "";
         int ageDays = -1;
         long estimatedPublishMs = 0L;
+        int confidence = 0; // 3 = header/labeled date, 2 = pre-comment snippet / calendar apiDate, 1 = relative apiDate
+    }
+
+    private static String stripJableCommentTail(String snippet) {
+        if (snippet == null) return "";
+        String s = snippet.trim();
+        if (s.isEmpty()) return "";
+        Matcher m = RX_JABLE_COMMENT_CUT.matcher(s);
+        return m.find() ? s.substring(0, m.start()).trim() : s;
+    }
+
+    private static PublishInfo buildRelPublishInfo(int relDays, String rawRelLabel, long refMs, int cacheDeltaDays, int confidence) {
+        PublishInfo info = new PublishInfo();
+        info.estimatedPublishMs = refMs - relDays * 24L * 60 * 60 * 1000L;
+        info.ageDays = relDays + cacheDeltaDays;
+        info.displayText = cacheDeltaDays >= 2 ? formatAgeDaysLabel(info.ageDays) : rawRelLabel;
+        info.confidence = confidence;
+        return info;
+    }
+
+    private static PublishInfo parseRelZhJa(Matcher mZh, long refMs, int cacheDeltaDays, int confidence) {
+        if (!mZh.find()) return null;
+        try {
+            int n = Integer.parseInt(mZh.group(1));
+            String unit = mZh.group(2);
+            if ("分鐘".equals(unit) || "分钟".equals(unit) || "分".equals(unit)) {
+                return buildRelPublishInfo(0, "刚刚", refMs, cacheDeltaDays, confidence);
+            } else if ("小時".equals(unit) || "小时".equals(unit) || "時間".equals(unit) || "时间".equals(unit)) {
+                return buildRelPublishInfo(0, n + "小时前", refMs, cacheDeltaDays, confidence);
+            } else if ("天".equals(unit) || "日".equals(unit)) {
+                return buildRelPublishInfo(n, n + "天前", refMs, cacheDeltaDays, confidence);
+            } else if ("星期".equals(unit) || "禮拜".equals(unit) || "礼拜".equals(unit)
+                    || "週間".equals(unit) || "周間".equals(unit) || "週".equals(unit) || "周".equals(unit)) {
+                return buildRelPublishInfo(n * 7, n + "周前", refMs, cacheDeltaDays, confidence);
+            } else if ("個月".equals(unit) || "个月".equals(unit) || "ヶ月".equals(unit) || "か月".equals(unit)) {
+                return buildRelPublishInfo(n * 30, n + "个月前", refMs, cacheDeltaDays, confidence);
+            } else if ("年".equals(unit)) {
+                return buildRelPublishInfo(n * 365, n + "年前", refMs, cacheDeltaDays, confidence);
+            }
+        } catch (NumberFormatException ignored) {
+        }
+        return null;
+    }
+
+    private static PublishInfo parseRelEn(Matcher mEn, long refMs, int cacheDeltaDays, int confidence) {
+        if (!mEn.find()) return null;
+        String tok = mEn.group(1).toLowerCase(Locale.US);
+        int n = ("a".equals(tok) || "an".equals(tok)) ? 1 : 0;
+        if (n == 0) {
+            try { n = Integer.parseInt(tok); } catch (NumberFormatException ignored) {}
+        }
+        String unit = mEn.group(2).toLowerCase(Locale.US);
+        if (unit.startsWith("min")) return buildRelPublishInfo(0, "刚刚", refMs, cacheDeltaDays, confidence);
+        if (unit.startsWith("hour") || unit.startsWith("hr")) return buildRelPublishInfo(0, n + "小时前", refMs, cacheDeltaDays, confidence);
+        if (unit.startsWith("day")) return buildRelPublishInfo(n, n + "天前", refMs, cacheDeltaDays, confidence);
+        if (unit.startsWith("week")) return buildRelPublishInfo(n * 7, n + "周前", refMs, cacheDeltaDays, confidence);
+        if (unit.startsWith("month")) return buildRelPublishInfo(n * 30, n + "个月前", refMs, cacheDeltaDays, confidence);
+        if (unit.startsWith("year")) return buildRelPublishInfo(n * 365, n + "年前", refMs, cacheDeltaDays, confidence);
+        return null;
+    }
+
+    private static PublishInfo buildDatePublishInfo(Date dt, long now, int confidence) {
+        PublishInfo info = new PublishInfo();
+        info.estimatedPublishMs = dt.getTime();
+        info.ageDays = (int) Math.max(0L, (now - dt.getTime()) / (24L * 60 * 60 * 1000L));
+        info.displayText = new SimpleDateFormat("yyyy/MM/dd", Locale.US).format(dt);
+        info.confidence = confidence;
+        return info;
     }
 
     private static PublishInfo extractJablePublishInfo(String snippet, String apiDate, long checkedAtMs) {
@@ -243,73 +326,64 @@ public class JableIndexVerifier {
         long refMs = checkedAtMs > 1577836800000L ? checkedAtMs : now;
         int cacheDeltaDays = (int) Math.max(0L, (now - refMs) / (24L * 60 * 60 * 1000L));
 
-        String combined = ((apiDate != null ? apiDate : "") + " " + (snippet != null ? snippet : "")).trim();
-        if (combined.isEmpty()) return null;
+        String preComment = stripJableCommentTail(snippet);
 
-        int relDays = -1;
-        String rawRelLabel = null;
+        // Level 1 (conf=3): Jable video header relative time immediately followed by view count
+        if (!preComment.isEmpty()) {
+            PublishInfo p = parseRelZhJa(RX_REL_ZH_JA_WITH_VIEWS.matcher(preComment), refMs, cacheDeltaDays, 3);
+            if (p != null) return p;
+            p = parseRelEn(RX_REL_EN_WITH_VIEWS.matcher(preComment), refMs, cacheDeltaDays, 3);
+            if (p != null) return p;
+        }
 
-        Matcher mZh = RX_REL_ZH_JA.matcher(combined);
-        if (mZh.find()) {
-            try {
-                int n = Integer.parseInt(mZh.group(1));
-                String unit = mZh.group(2);
-                if ("分鐘".equals(unit) || "分钟".equals(unit) || "分".equals(unit)) {
-                    relDays = 0; rawRelLabel = "刚刚";
-                } else if ("小時".equals(unit) || "小时".equals(unit) || "時間".equals(unit) || "时间".equals(unit)) {
-                    relDays = 0; rawRelLabel = n + "小时前";
-                } else if ("天".equals(unit) || "日".equals(unit)) {
-                    relDays = n; rawRelLabel = n + "天前";
-                } else if ("週".equals(unit) || "周".equals(unit) || "週間".equals(unit)) {
-                    relDays = n * 7; rawRelLabel = n + "周前";
-                } else if ("個月".equals(unit) || "个月".equals(unit) || "ヶ月".equals(unit) || "か月".equals(unit)) {
-                    relDays = n * 30; rawRelLabel = n + "个月前";
-                } else if ("年".equals(unit)) {
-                    relDays = n * 365; rawRelLabel = n + "年前";
-                }
-            } catch (NumberFormatException ignored) {
+        // Level 2 (conf=3): Explicit labeled date in snippet (上市於/発売された YYYY-MM-DD)
+        if (snippet != null && !snippet.isEmpty()) {
+            Matcher lm = RX_LABELED_ISO_DATE.matcher(snippet);
+            if (lm.find()) {
+                Date dt = tryBuildYmd(lm.group(1), lm.group(2), lm.group(3));
+                if (dt != null) return buildDatePublishInfo(dt, now, 3);
             }
         }
 
-        if (relDays < 0) {
-            Matcher mEn = RX_REL_EN.matcher(combined);
-            if (mEn.find()) {
-                String tok = mEn.group(1).toLowerCase(Locale.US);
-                int n = ("a".equals(tok) || "an".equals(tok)) ? 1 : 0;
-                if (n == 0) {
-                    try { n = Integer.parseInt(tok); } catch (NumberFormatException ignored) {}
-                }
-                String unit = mEn.group(2).toLowerCase(Locale.US);
-                if (unit.startsWith("min")) { relDays = 0; rawRelLabel = "刚刚"; }
-                else if (unit.startsWith("hour") || unit.startsWith("hr")) { relDays = 0; rawRelLabel = n + "小时前"; }
-                else if (unit.startsWith("day")) { relDays = n; rawRelLabel = n + "天前"; }
-                else if (unit.startsWith("week")) { relDays = n * 7; rawRelLabel = n + "周前"; }
-                else if (unit.startsWith("month")) { relDays = n * 30; rawRelLabel = n + "个月前"; }
-                else if (unit.startsWith("year")) { relDays = n * 365; rawRelLabel = n + "年前"; }
+        // Level 3 (conf=2): Pre-comment snippet relative age or explicit ISO date
+        if (!preComment.isEmpty()) {
+            PublishInfo p = parseRelZhJa(RX_REL_ZH_JA.matcher(preComment), refMs, cacheDeltaDays, 2);
+            if (p != null) return p;
+            p = parseRelEn(RX_REL_EN.matcher(preComment), refMs, cacheDeltaDays, 2);
+            if (p != null) return p;
+            if (preComment.toLowerCase(Locale.US).contains("yesterday") || preComment.contains("昨天")) {
+                return buildRelPublishInfo(1, "1天前", refMs, cacheDeltaDays, 2);
+            }
+            Date preDt = tryParseExplicitDate(preComment);
+            if (preDt != null) return buildDatePublishInfo(preDt, now, 2);
+        }
+
+        // Level 4: API date fallback (prefer explicit calendar date conf=2 over relative apiDate conf=1)
+        if (apiDate != null && !apiDate.trim().isEmpty()) {
+            Date apiDt = tryParseExplicitDate(apiDate);
+            if (apiDt != null) return buildDatePublishInfo(apiDt, now, 2);
+            PublishInfo p = parseRelZhJa(RX_REL_ZH_JA.matcher(apiDate), refMs, cacheDeltaDays, 1);
+            if (p != null) return p;
+            p = parseRelEn(RX_REL_EN.matcher(apiDate), refMs, cacheDeltaDays, 1);
+            if (p != null) return p;
+            if (apiDate.toLowerCase(Locale.US).contains("yesterday") || apiDate.contains("昨天")) {
+                return buildRelPublishInfo(1, "1天前", refMs, cacheDeltaDays, 1);
             }
         }
+        return null;
+    }
 
-        if (relDays < 0 && (combined.toLowerCase(Locale.US).contains("yesterday") || combined.contains("昨天"))) {
-            relDays = 1;
-            rawRelLabel = "1天前";
-        }
-
-        if (relDays >= 0) {
-            PublishInfo info = new PublishInfo();
-            info.estimatedPublishMs = refMs - relDays * 24L * 60 * 60 * 1000L;
-            info.ageDays = relDays + cacheDeltaDays;
-            info.displayText = cacheDeltaDays >= 2 ? formatAgeDaysLabel(info.ageDays) : rawRelLabel;
-            return info;
-        }
-
-        Date explicit = tryParseExplicitDate(apiDate);
-        if (explicit == null) explicit = tryParseExplicitDate(snippet);
-        if (explicit != null) {
-            PublishInfo info = new PublishInfo();
-            info.estimatedPublishMs = explicit.getTime();
-            info.ageDays = (int) Math.max(0L, (now - explicit.getTime()) / (24L * 60 * 60 * 1000L));
-            info.displayText = new SimpleDateFormat("yyyy/MM/dd", Locale.US).format(explicit);
-            return info;
+    private static Date tryBuildYmd(String ys, String ms, String ds) {
+        try {
+            int y = Integer.parseInt(ys);
+            int mo = Integer.parseInt(ms);
+            int d = Integer.parseInt(ds);
+            if (y >= 2015 && y <= 2035 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy-M-d", Locale.US);
+                sdf.setLenient(false);
+                return sdf.parse(y + "-" + mo + "-" + d);
+            }
+        } catch (Exception ignored) {
         }
         return null;
     }
@@ -1558,7 +1632,7 @@ public class JableIndexVerifier {
 
             // Extract Jable publish timestamp from RAW snippet + apiDate BEFORE cleanJableSnippet strips it!
             PublishInfo pi = extractJablePublishInfo(h.snippet, h.apiDate, now);
-            if (pi != null && mergedPublish == null) {
+            if (pi != null && (mergedPublish == null || pi.confidence > mergedPublish.confidence)) {
                 mergedPublish = pi;
             }
 
@@ -1580,7 +1654,10 @@ public class JableIndexVerifier {
         }
 
         if (best == null) return null;
-        PublishInfo finalPub = best.publishInfo != null ? best.publishInfo : mergedPublish;
+        PublishInfo finalPub = best.publishInfo;
+        if (mergedPublish != null && (finalPub == null || mergedPublish.confidence > finalPub.confidence)) {
+            finalPub = mergedPublish;
+        }
 
         IndexRecord rec = new IndexRecord();
         rec.verified = true;

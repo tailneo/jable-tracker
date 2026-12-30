@@ -302,10 +302,56 @@ namespace JableTop20Tracker
         static readonly Regex RxCnSubSuffix = new Regex(@"^(?:c\d*|ch|cn|uc)(?:[-_]\d+)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxOtherValidSuffix = new Regex(@"^(?:u|r|hd|4k|v\d+|\d{1,2}|[a-z]{1,2}\d?)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        // Jable publish time extraction patterns (handles ZH-TW, ZH-CN, JA, EN snippets + API dates)
-        static readonly Regex RxRelZhJa = new Regex(@"(?<!\d)(\d{1,3})\s*(分鐘|分钟|分|小時|小时|時間|时间|天|日|週|周|週間|個月|个月|ヶ月|か月|年)\s*前", RegexOptions.Compiled);
+        // Jable publish time extraction patterns (longer units like 星期/週間/分鐘 placed before shorter ones!)
+        static readonly Regex RxRelZhJa = new Regex(@"(?<!\d)(\d{1,3})\s*(分鐘|分钟|分|小時|小时|時間|时间|星期|禮拜|礼拜|週間|周間|週|周|個月|个月|ヶ月|か月|天|日|年)\s*前", RegexOptions.Compiled);
+        static readonly Regex RxRelZhJaWithViews = new Regex(@"(?<!\d)(\d{1,3})\s*(分鐘|分钟|分|小時|小时|時間|时间|星期|禮拜|礼拜|週間|周間|週|周|個月|个月|ヶ月|か月|天|日|年)\s*前[\s·•|]+(?:\d{1,3}(?:[\s,]\d{3})+|\d{3,})", RegexOptions.Compiled);
         static readonly Regex RxRelEn = new Regex(@"\b(\d{1,3}|a|an)\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\s+ago\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxRelEnWithViews = new Regex(@"\b(\d{1,3}|a|an)\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\s+ago\b[\s·•|]+(?:\d{1,3}(?:[\s,]\d{3})+|\d{3,})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxLabeledIsoDate = new Regex(@"(?:上市[於于]|発売(?:された)?|released?(?:\s+on)?|上傳[於于]|上传[于於])\s*(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxExplicitIsoDate = new Regex(@"(?:上市[於于]|発売(?:された)?|released?(?:\s+on)?|上傳[於于]|上传[于於])?\s*(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxJableCommentCut = new Regex(@"(?:Premium\s+Sex|問題回報|問題フィードバック|Report\s+Video|登入後即可留言|ログインした後コメント|Thank\s+you!\s+Your\s+comment|留言\s*\(|コメント\s*\(|載入更多|もっと見る)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static string StripJableCommentTail(string snippet)
+        {
+            if (string.IsNullOrWhiteSpace(snippet)) return "";
+            var m = RxJableCommentCut.Match(snippet);
+            return m.Success ? snippet.Substring(0, m.Index).Trim() : snippet.Trim();
+        }
+
+        static bool TryParseRelMatchZhJa(Match mZh, out int relDays, out string rawRelLabel)
+        {
+            relDays = -1;
+            rawRelLabel = null;
+            if (mZh == null || !mZh.Success) return false;
+            int n;
+            if (!int.TryParse(mZh.Groups[1].Value, out n) || n < 0) return false;
+            string unit = mZh.Groups[2].Value;
+            if (unit == "分鐘" || unit == "分钟" || unit == "分") { relDays = 0; rawRelLabel = "刚刚"; }
+            else if (unit == "小時" || unit == "小时" || unit == "時間" || unit == "时间") { relDays = 0; rawRelLabel = n + "小时前"; }
+            else if (unit == "天" || unit == "日") { relDays = n; rawRelLabel = n + "天前"; }
+            else if (unit == "星期" || unit == "禮拜" || unit == "礼拜" || unit == "週間" || unit == "周間" || unit == "週" || unit == "周") { relDays = n * 7; rawRelLabel = n + "周前"; }
+            else if (unit == "個月" || unit == "个月" || unit == "ヶ月" || unit == "か月") { relDays = n * 30; rawRelLabel = n + "个月前"; }
+            else if (unit == "年") { relDays = n * 365; rawRelLabel = n + "年前"; }
+            return relDays >= 0;
+        }
+
+        static bool TryParseRelMatchEn(Match mEn, out int relDays, out string rawRelLabel)
+        {
+            relDays = -1;
+            rawRelLabel = null;
+            if (mEn == null || !mEn.Success) return false;
+            string numTok = mEn.Groups[1].Value.ToLowerInvariant();
+            int n = (numTok == "a" || numTok == "an") ? 1 : 0;
+            if (n == 0) int.TryParse(numTok, out n);
+            string unit = mEn.Groups[2].Value.ToLowerInvariant();
+            if (unit.StartsWith("min")) { relDays = 0; rawRelLabel = "刚刚"; }
+            else if (unit.StartsWith("hour") || unit.StartsWith("hr")) { relDays = 0; rawRelLabel = n + "小时前"; }
+            else if (unit.StartsWith("day")) { relDays = n; rawRelLabel = n + "天前"; }
+            else if (unit.StartsWith("week")) { relDays = n * 7; rawRelLabel = n + "周前"; }
+            else if (unit.StartsWith("month")) { relDays = n * 30; rawRelLabel = n + "个月前"; }
+            else if (unit.StartsWith("year")) { relDays = n * 365; rawRelLabel = n + "年前"; }
+            return relDays >= 0;
+        }
 
         public static bool TryExtractJablePublishInfo(
             string snippet,
@@ -315,80 +361,145 @@ namespace JableTop20Tracker
             out int ageDays,
             out DateTime estimatedPublishUtc)
         {
+            int conf;
+            return TryExtractJablePublishInfoWithConfidence(snippet, apiDate, checkedAtUtc, out displayText, out ageDays, out estimatedPublishUtc, out conf);
+        }
+
+        // Confidence: 3 = Jable header (relAge + views) or explicit 上市於/発売された date;
+        //             2 = pre-comment snippet relAge or explicit calendar apiDate;
+        //             1 = relative apiDate fallback (may reflect recent comment recrawl)
+        static bool TryExtractJablePublishInfoWithConfidence(
+            string snippet,
+            string apiDate,
+            DateTime checkedAtUtc,
+            out string displayText,
+            out int ageDays,
+            out DateTime estimatedPublishUtc,
+            out int confidence)
+        {
             displayText = "";
             ageDays = -1;
             estimatedPublishUtc = DateTime.MinValue;
+            confidence = 0;
 
             DateTime refUtc = (checkedAtUtc > new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc))
                 ? checkedAtUtc
                 : DateTime.UtcNow;
             int cacheDeltaDays = Math.Max(0, (int)(DateTime.UtcNow - refUtc).TotalDays);
 
-            string combined = ((apiDate ?? "") + " " + (snippet ?? "")).Trim();
-            if (string.IsNullOrEmpty(combined)) return false;
+            string preComment = StripJableCommentTail(snippet);
 
-            // 1. Prefer Jable's explicit upload relative age (e.g. "3 天前", "4 weeks ago", "1 個月前", "7 ヶ月前", "1 年前")
+            // Level 1 (conf=3): Jable video header relative time immediately followed by view count (e.g. "1 星期前 1 551 176", "1 週間前 1 098 784")
             int relDays = -1;
             string rawRelLabel = null;
-
-            var mZh = RxRelZhJa.Match(combined);
-            if (mZh.Success)
+            if (!string.IsNullOrEmpty(preComment))
             {
-                int n;
-                if (int.TryParse(mZh.Groups[1].Value, out n) && n >= 0)
+                if (TryParseRelMatchZhJa(RxRelZhJaWithViews.Match(preComment), out relDays, out rawRelLabel)
+                    || TryParseRelMatchEn(RxRelEnWithViews.Match(preComment), out relDays, out rawRelLabel))
                 {
-                    string unit = mZh.Groups[2].Value;
-                    if (unit == "分鐘" || unit == "分钟" || unit == "分") { relDays = 0; rawRelLabel = "刚刚"; }
-                    else if (unit == "小時" || unit == "小时" || unit == "時間" || unit == "时间") { relDays = 0; rawRelLabel = n + "小时前"; }
-                    else if (unit == "天" || unit == "日") { relDays = n; rawRelLabel = n + "天前"; }
-                    else if (unit == "週" || unit == "周" || unit == "週間") { relDays = n * 7; rawRelLabel = n + "周前"; }
-                    else if (unit == "個月" || unit == "个月" || unit == "ヶ月" || unit == "か月") { relDays = n * 30; rawRelLabel = n + "个月前"; }
-                    else if (unit == "年") { relDays = n * 365; rawRelLabel = n + "年前"; }
+                    estimatedPublishUtc = refUtc.AddDays(-relDays);
+                    ageDays = relDays + cacheDeltaDays;
+                    displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : rawRelLabel;
+                    confidence = 3;
+                    return true;
                 }
             }
 
-            if (relDays < 0)
+            // Level 2 (conf=3): Explicit labeled release/upload date in snippet (e.g. "上市於2026-12-17", "発売された 2026-11-05")
+            if (!string.IsNullOrWhiteSpace(snippet))
             {
-                var mEn = RxRelEn.Match(combined);
-                if (mEn.Success)
+                var lm = RxLabeledIsoDate.Match(snippet);
+                if (lm.Success)
                 {
-                    string numTok = mEn.Groups[1].Value.ToLowerInvariant();
-                    int n = (numTok == "a" || numTok == "an") ? 1 : 0;
-                    if (n == 0) int.TryParse(numTok, out n);
-                    string unit = mEn.Groups[2].Value.ToLowerInvariant();
-                    if (unit.StartsWith("min")) { relDays = 0; rawRelLabel = "刚刚"; }
-                    else if (unit.StartsWith("hour") || unit.StartsWith("hr")) { relDays = 0; rawRelLabel = n + "小时前"; }
-                    else if (unit.StartsWith("day")) { relDays = n; rawRelLabel = n + "天前"; }
-                    else if (unit.StartsWith("week")) { relDays = n * 7; rawRelLabel = n + "周前"; }
-                    else if (unit.StartsWith("month")) { relDays = n * 30; rawRelLabel = n + "个月前"; }
-                    else if (unit.StartsWith("year")) { relDays = n * 365; rawRelLabel = n + "年前"; }
+                    DateTime ldt;
+                    if (TryBuildDate(lm.Groups[1].Value, lm.Groups[2].Value, lm.Groups[3].Value, out ldt))
+                    {
+                        estimatedPublishUtc = DateTime.SpecifyKind(ldt.Date, DateTimeKind.Utc);
+                        ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - ldt.Date).TotalDays);
+                        displayText = ldt.ToString("yyyy/MM/dd");
+                        confidence = 3;
+                        return true;
+                    }
                 }
             }
 
-            if (relDays < 0 && (combined.IndexOf("yesterday", StringComparison.OrdinalIgnoreCase) >= 0 || combined.IndexOf("昨天", StringComparison.Ordinal) >= 0))
+            // Level 3 (conf=2): Pre-comment snippet relative age (e.g. "1 個月前", "2 weeks ago") without comment-tail noise
+            if (!string.IsNullOrEmpty(preComment))
             {
-                relDays = 1;
-                rawRelLabel = "1天前";
+                if (TryParseRelMatchZhJa(RxRelZhJa.Match(preComment), out relDays, out rawRelLabel)
+                    || TryParseRelMatchEn(RxRelEn.Match(preComment), out relDays, out rawRelLabel))
+                {
+                    estimatedPublishUtc = refUtc.AddDays(-relDays);
+                    ageDays = relDays + cacheDeltaDays;
+                    displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : rawRelLabel;
+                    confidence = 2;
+                    return true;
+                }
+                if (preComment.IndexOf("yesterday", StringComparison.OrdinalIgnoreCase) >= 0 || preComment.IndexOf("昨天", StringComparison.Ordinal) >= 0)
+                {
+                    relDays = 1;
+                    estimatedPublishUtc = refUtc.AddDays(-1);
+                    ageDays = 1 + cacheDeltaDays;
+                    displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : "1天前";
+                    confidence = 2;
+                    return true;
+                }
+                DateTime preDt;
+                if (TryParseExplicitDate(preComment, out preDt))
+                {
+                    estimatedPublishUtc = DateTime.SpecifyKind(preDt.Date, DateTimeKind.Utc);
+                    ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - preDt.Date).TotalDays);
+                    displayText = preDt.ToString("yyyy/MM/dd");
+                    confidence = 2;
+                    return true;
+                }
             }
 
-            if (relDays >= 0)
+            // Level 4: API date fallback (prefer explicit calendar date conf=2 over relative apiDate conf=1 which Google may derive from comments)
+            if (!string.IsNullOrWhiteSpace(apiDate))
             {
-                estimatedPublishUtc = refUtc.AddDays(-relDays);
-                ageDays = relDays + cacheDeltaDays;
-                displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : rawRelLabel;
-                return true;
+                DateTime apiDt;
+                if (TryParseExplicitDate(apiDate, out apiDt))
+                {
+                    estimatedPublishUtc = DateTime.SpecifyKind(apiDt.Date, DateTimeKind.Utc);
+                    ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - apiDt.Date).TotalDays);
+                    displayText = apiDt.ToString("yyyy/MM/dd");
+                    confidence = 2;
+                    return true;
+                }
+                if (TryParseRelMatchZhJa(RxRelZhJa.Match(apiDate), out relDays, out rawRelLabel)
+                    || TryParseRelMatchEn(RxRelEn.Match(apiDate), out relDays, out rawRelLabel))
+                {
+                    estimatedPublishUtc = refUtc.AddDays(-relDays);
+                    ageDays = relDays + cacheDeltaDays;
+                    displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : rawRelLabel;
+                    confidence = 1;
+                    return true;
+                }
+                if (apiDate.IndexOf("yesterday", StringComparison.OrdinalIgnoreCase) >= 0 || apiDate.IndexOf("昨天", StringComparison.Ordinal) >= 0)
+                {
+                    estimatedPublishUtc = refUtc.AddDays(-1);
+                    ageDays = 1 + cacheDeltaDays;
+                    displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : "1天前";
+                    confidence = 1;
+                    return true;
+                }
             }
 
-            // 2. Fallback: explicit date in snippet or API date (e.g. "上市於2026-10-29", "Nov 14, 2026")
-            DateTime explicitDt;
-            if (TryParseExplicitDate(apiDate, out explicitDt) || TryParseExplicitDate(snippet, out explicitDt))
-            {
-                estimatedPublishUtc = DateTime.SpecifyKind(explicitDt.Date, DateTimeKind.Utc);
-                ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - explicitDt.Date).TotalDays);
-                displayText = explicitDt.ToString("yyyy/MM/dd");
-                return true;
-            }
+            return false;
+        }
 
+        static bool TryBuildDate(string ys, string ms, string ds, out DateTime dt)
+        {
+            dt = DateTime.MinValue;
+            int y, mo, d;
+            if (int.TryParse(ys, out y) && int.TryParse(ms, out mo) && int.TryParse(ds, out d)
+                && y >= 2015 && y <= DateTime.UtcNow.Year + 2
+                && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)
+            {
+                try { dt = new DateTime(y, mo, d); return true; }
+                catch { }
+            }
             return false;
         }
 
@@ -1396,9 +1507,10 @@ namespace JableTop20Tracker
             SearchHit best = null;
             int bestScore = -1;
 
-            // Also track best publish info across ALL matching hits for this code (e.g. combining -c URL with dated snippet)
+            // Track highest-confidence publish info across ALL matching hits (e.g. combining -c URL with ?lang=jp header snippet)
             string mergedDateSnippet = null;
             string mergedApiDate = null;
+            int mergedPubConf = 0;
 
             foreach (var h in hits)
             {
@@ -1410,9 +1522,11 @@ namespace JableTop20Tracker
                 string tmpTxt;
                 int tmpAge;
                 DateTime tmpUtc;
-                bool hasPub = TryExtractJablePublishInfo(h.Snippet, h.ApiDate, DateTime.UtcNow, out tmpTxt, out tmpAge, out tmpUtc);
-                if (hasPub && string.IsNullOrEmpty(mergedDateSnippet))
+                int tmpConf;
+                bool hasPub = TryExtractJablePublishInfoWithConfidence(h.Snippet, h.ApiDate, DateTime.UtcNow, out tmpTxt, out tmpAge, out tmpUtc, out tmpConf);
+                if (hasPub && tmpConf > mergedPubConf)
                 {
+                    mergedPubConf = tmpConf;
                     mergedDateSnippet = h.Snippet;
                     mergedApiDate = h.ApiDate;
                 }
@@ -1421,7 +1535,7 @@ namespace JableTop20Tracker
                     score += 8;
                 if (!string.IsNullOrEmpty(h.Title)) score += 2;
                 if (!string.IsNullOrEmpty(h.Snippet)) score += 1;
-                if (hasPub) score += 3;
+                if (hasPub) score += (tmpConf >= 3 ? 4 : (tmpConf == 2 ? 3 : 1));
                 // Prefer Chinese/default jable.tv pages over en.jable.tv / ?lang=en
                 string rl = h.RawLink ?? "";
                 bool isEnglishPage = rl.IndexOf("en.jable.tv", StringComparison.OrdinalIgnoreCase) >= 0
@@ -1435,12 +1549,14 @@ namespace JableTop20Tracker
                 }
             }
 
-            if (best != null && !string.IsNullOrEmpty(mergedDateSnippet))
+            if (best != null && mergedPubConf > 0)
             {
                 string bestTxt;
                 int bestAge;
                 DateTime bestUtc;
-                if (!TryExtractJablePublishInfo(best.Snippet, best.ApiDate, DateTime.UtcNow, out bestTxt, out bestAge, out bestUtc))
+                int bestConf;
+                TryExtractJablePublishInfoWithConfidence(best.Snippet, best.ApiDate, DateTime.UtcNow, out bestTxt, out bestAge, out bestUtc, out bestConf);
+                if (bestConf < mergedPubConf)
                 {
                     best = new SearchHit
                     {
@@ -1448,8 +1564,8 @@ namespace JableTop20Tracker
                         RawLink = best.RawLink,
                         Slug = best.Slug,
                         Title = best.Title,
-                        Snippet = !string.IsNullOrWhiteSpace(best.Snippet) ? best.Snippet : mergedDateSnippet,
-                        ApiDate = !string.IsNullOrWhiteSpace(mergedApiDate) ? mergedApiDate : mergedDateSnippet
+                        Snippet = !string.IsNullOrWhiteSpace(mergedDateSnippet) ? mergedDateSnippet : best.Snippet,
+                        ApiDate = !string.IsNullOrWhiteSpace(mergedApiDate) ? mergedApiDate : best.ApiDate
                     };
                 }
             }

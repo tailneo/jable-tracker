@@ -322,10 +322,11 @@ public class VideoFetcher {
             }
         }
 
-        final String dvdUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encoded + "/sort=date/";
+        // Use limit=120 on DMM DVD so heavy OFJE/MIZD compilations & BD/bonus duplicates don't crowd out solo releases
+        final String dvdUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encoded + "/limit=120/sort=date/";
         final String digitalUrl = "https://www.dmm.co.jp/digital/videoa/-/search/=/searchstr=" + encoded + "/sort=date/";
         final String avwUrl = "https://av-wiki.net/?s=" + encoded;
-        final String aliasDvdUrl = encodedAlias != null ? ("https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encodedAlias + "/sort=date/") : null;
+        final String aliasDvdUrl = encodedAlias != null ? ("https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encodedAlias + "/limit=120/sort=date/") : null;
         final String aliasAvwUrl = encodedAlias != null ? ("https://av-wiki.net/?s=" + encodedAlias) : null;
 
         // Run DMM DVD + DMM Digital (digital/videoa) + AV-Wiki (+ rename alias fallbacks) concurrently!
@@ -411,11 +412,23 @@ public class VideoFetcher {
         }
 
         List<Models.VideoItem> candidates = new ArrayList<>(byCode.values());
+        Map<Models.VideoItem, Integer> idxMap = new HashMap<>();
+        for (int i = 0; i < candidates.size(); i++) {
+            idxMap.put(candidates.get(i), i);
+        }
         Collections.sort(candidates, (a, b) -> {
-            int ca = isLikelyCompilation(a) ? 1 : 0;
-            int cb = isLikelyCompilation(b) ? 1 : 0;
-            if (ca != cb) return Integer.compare(ca, cb);
-            return compareReleaseDateDesc(a.releaseDate, b.releaseDate);
+            int ta = getCatalogPriorityTier(a);
+            int tb = getCatalogPriorityTier(b);
+            if (ta != tb) return Integer.compare(ta, tb);
+            int da = (a.source != null && a.source.toUpperCase(Locale.US).contains("DMM")) ? 0 : 1;
+            int db = (b.source != null && b.source.toUpperCase(Locale.US).contains("DMM")) ? 0 : 1;
+            if (da != db) return Integer.compare(da, db);
+            int ua = getUpcomingPriorityKey(a.releaseDate, a.statusTag);
+            int ub = getUpcomingPriorityKey(b.releaseDate, b.statusTag);
+            if (ua != ub) return Integer.compare(ub, ua);
+            Integer ia = idxMap.get(a);
+            Integer ib = idxMap.get(b);
+            return Integer.compare(ia != null ? ia : 0, ib != null ? ib : 0);
         });
         List<Models.VideoItem> res = new ArrayList<>();
         int count = 0;
@@ -426,23 +439,67 @@ public class VideoFetcher {
         return res;
     }
 
-    private static boolean isLikelyCompilation(Models.VideoItem it) {
-        if (it == null) return false;
+    private static final Pattern RX_ACTRESS_COMPILATION = Pattern.compile(
+            "(総集編|オムニバス|詰め合わせ|オールスター|プレコレ|廉価版|復刻版?|ザ・ベスト|THE\\s+BEST|\\bBEST\\s*(?:\\d|版|SELECTION|COLLECTION|OF|\\b(?![-\\s]*(?:MATCH|FRIEND|PARTNER|BODY|SHOT|COUPLE)))|ベスト(?:\\d|版|選|セレクション|コレクション|アルバム|盤|\\s*$|\\s*[！!】\\)])|コンプリート(?:BEST|ベスト|BOX|ボックス|版|総集編|コレクション|\\d+時間|\\d+作品)|\\d{1,2}時間\\s*(?:スペシャル|SP|BEST|ベスト|総集編|BOX|コンプリート|コレクション|収録|\\d枚組|超|\\s*$|\\s*[！!】\\)])|\\d{2,}名|複数|\\d{2,}人|[3-9]\\d本番|\\d{3,}本番|150発)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern RX_VR_CODE = Pattern.compile("^[A-Z0-9]*VR[A-Z0-9]*-\\d+$");
+
+    private static final String[] COMPILATION_CODE_PREFIXES = {
+            "OFJE-", "MIZD-", "PPBD-", "KIBD-", "IDBD-", "ONED-", "PBD-", "BBTU-",
+            "JUSD-", "DAZD-", "CJOB-", "KWBD-", "FCDSS-", "RVG-"
+    };
+
+    private static final String[] GRAVURE_IMAGE_CODE_PREFIXES = {
+            "OAE-", "FWAY-", "REBD-", "MBR-", "MMR-", "LCDV-", "ENFD-", "TSDS-", "BMD-", "MMRAA-", "SBVD-"
+    };
+
+    // 0 = Regular AV, 1 = VR / Gravure Image Video (rarely on Jable), 2 = Compilation / Best / Reprint
+    private static int getCatalogPriorityTier(Models.VideoItem it) {
+        if (it == null) return 2;
         String code = it.getSafeCode();
-        if (code.startsWith("OFJE-") || code.startsWith("MIZD-") || code.startsWith("PPBD-")
-                || code.startsWith("KIBD-") || code.startsWith("IDBD-") || code.startsWith("ONED-")
-                || code.startsWith("PBD-") || code.startsWith("BBTU-")) {
-            return true;
-        }
         String t = it.title != null ? it.title : "";
-        return RX_COMPILATION.matcher(t).find()
-                || t.contains("100本番") || t.contains("150発") || t.contains("8時間") || t.contains("12時間");
+        String tUp = t.toUpperCase(Locale.US);
+
+        for (String p : COMPILATION_CODE_PREFIXES) {
+            if (code.startsWith(p)) return 2;
+        }
+        if (RX_ACTRESS_COMPILATION.matcher(t).find()) return 2;
+
+        if (RX_VR_CODE.matcher(code).matches()
+                || tUp.contains("【VR】")
+                || tUp.contains("8KVR")
+                || tUp.contains("HQVR")
+                || tUp.contains("ハイクオリティVR")) {
+            return 1;
+        }
+        for (String p : GRAVURE_IMAGE_CODE_PREFIXES) {
+            if (code.startsWith(p)) return 1;
+        }
+        if (t.contains("イメージビデオ") || tUp.contains("グラビアDVD")) {
+            return 1;
+        }
+        return 0;
     }
 
-    private static int compareReleaseDateDesc(String da, String db) {
-        String a = (da != null && da.matches("^\\d{4}/\\d{2}/\\d{2}$")) ? da : ("最新发售".equals(da) ? "9999/01/01" : "");
-        String b = (db != null && db.matches("^\\d{4}/\\d{2}/\\d{2}$")) ? db : ("最新发售".equals(db) ? "9999/01/01" : "");
-        return b.compareTo(a);
+    private static int getUpcomingPriorityKey(String releaseDate, String statusTag) {
+        if ("最新发售".equals(releaseDate)) return 99999999;
+        if (releaseDate == null || !releaseDate.matches("^\\d{4}/\\d{2}/\\d{2}$")) return 0;
+        try {
+            SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd", Locale.US);
+            sdf.setLenient(false);
+            Date dt = sdf.parse(releaseDate);
+            if (dt != null) {
+                long todayStart = System.currentTimeMillis() - 24L * 60 * 60 * 1000L;
+                if (dt.getTime() >= todayStart || "预约".equals(statusTag)) {
+                    String digits = releaseDate.replace("/", "");
+                    return Integer.parseInt(digits);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return 0;
     }
 
     private static void parseAvWikiSearchHtml(
@@ -456,10 +513,11 @@ public class VideoFetcher {
             Map<String, Models.VideoItem> byCode
     ) {
         if (avwHtml == null || avwHtml.isEmpty()) return;
-        int maxAvwOnly = Math.min(4, Math.max(2, cfg.maxPerActress));
-        int added = 0;
+        int targetRegular = Math.max(6, cfg.maxPerActress);
+        int regularAdded = 0;
+        int totalAdded = 0;
         Matcher artM = RX_AVW_ARTICLE.matcher(avwHtml);
-        while (artM.find() && added < maxAvwOnly) {
+        while (artM.find() && regularAdded < targetRegular && totalAdded < 20) {
             String art = artM.group();
             Matcher codeM = RX_AVW_CODE.matcher(art);
             if (!codeM.find()) continue;
@@ -514,7 +572,8 @@ public class VideoFetcher {
             item.isNew = seenSet == null || !seenSet.contains(code);
             item.isFavorite = favoriteSet != null && favoriteSet.contains(code);
             byCode.put(code, item);
-            added++;
+            totalAdded++;
+            if (getCatalogPriorityTier(item) == 0) regularAdded++;
         }
     }
 
@@ -529,9 +588,11 @@ public class VideoFetcher {
             String detailPrefix,
             Map<String, Models.VideoItem> byCode
     ) {
-        int added = 0;
+        int regularAdded = 0;
+        int totalAdded = 0;
+        int targetRegular = Math.max(8, cfg.maxPerActress * 2);
         Matcher liM = RX_LI.matcher(html);
-        while (liM.find() && added < cfg.maxPerActress * 2) {
+        while (liM.find() && regularAdded < targetRegular && totalAdded < 64) {
             String li = liM.group();
             Matcher cidM = RX_CID.matcher(li);
             if (!cidM.find()) continue;
@@ -619,7 +680,8 @@ public class VideoFetcher {
             item.isNew = seenSet == null || !seenSet.contains(code);
             item.isFavorite = favoriteSet != null && favoriteSet.contains(code);
             byCode.put(code, item);
-            added++;
+            totalAdded++;
+            if (getCatalogPriorityTier(item) == 0) regularAdded++;
         }
     }
 

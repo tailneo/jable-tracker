@@ -567,7 +567,9 @@ namespace JableTop20Tracker
             Dictionary<string, VideoItem> byCode)
         {
             if (string.IsNullOrEmpty(html)) return;
-            int added = 0;
+            int regularAdded = 0;
+            int totalAdded = 0;
+            int targetRegular = Math.Max(8, cfg.maxPerActress * 2);
             string detailPrefix = isDigital
                 ? "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid="
                 : "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=";
@@ -575,7 +577,7 @@ namespace JableTop20Tracker
 
             foreach (Match liM in RxLi.Matches(html))
             {
-                if (added >= cfg.maxPerActress * 2) break;
+                if (regularAdded >= targetRegular || totalAdded >= 64) break;
                 string li = liM.Value;
                 var cidM = RxCid.Match(li);
                 if (!cidM.Success) continue;
@@ -648,7 +650,7 @@ namespace JableTop20Tracker
                     continue;
                 }
 
-                byCode[code] = new VideoItem
+                var item = new VideoItem
                 {
                     ActressRank = actress.rank,
                     ActressName = actress.name,
@@ -663,7 +665,9 @@ namespace JableTop20Tracker
                     IsNew = !seenSet.Contains(code),
                     IsFavorite = favSet.Contains(code)
                 };
-                added++;
+                byCode[code] = item;
+                totalAdded++;
+                if (GetCatalogPriorityTier(item) == 0) regularAdded++;
             }
         }
 
@@ -678,11 +682,12 @@ namespace JableTop20Tracker
             Dictionary<string, VideoItem> byCode)
         {
             if (string.IsNullOrEmpty(avwHtml)) return;
-            int maxAvwOnly = Math.Min(4, Math.Max(2, cfg.maxPerActress));
-            int added = 0;
+            int targetRegular = Math.Max(6, cfg.maxPerActress);
+            int regularAdded = 0;
+            int totalAdded = 0;
             foreach (Match artM in RxAvWikiArticle.Matches(avwHtml))
             {
-                if (added >= maxAvwOnly) break;
+                if (regularAdded >= targetRegular || totalAdded >= 20) break;
                 string art = artM.Value;
 
                 var codeM = RxAvWikiCode.Match(art);
@@ -715,7 +720,7 @@ namespace JableTop20Tracker
                 var rmM = RxAvWikiReadMore.Match(art);
                 if (rmM.Success) detail = rmM.Groups[1].Value;
 
-                byCode[code] = new VideoItem
+                var avwItem = new VideoItem
                 {
                     ActressRank = actress.rank,
                     ActressName = actress.name,
@@ -730,7 +735,9 @@ namespace JableTop20Tracker
                     IsNew = !seenSet.Contains(code),
                     IsFavorite = favSet.Contains(code)
                 };
-                added++;
+                byCode[code] = avwItem;
+                totalAdded++;
+                if (GetCatalogPriorityTier(avwItem) == 0) regularAdded++;
             }
         }
 
@@ -756,16 +763,17 @@ namespace JableTop20Tracker
             string aliasDmmHtml = null;
             string aliasAvwHtml = null;
 
-            string dmmUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encName + "/sort=date/";
+            // Use limit=120 on DMM DVD so heavy OFJE/MIZD compilations & BD/bonus duplicates don't crowd out solo releases
+            string dmmUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encName + "/limit=120/sort=date/";
             string digitalUrl = "https://www.dmm.co.jp/digital/videoa/-/list/search/=/?searchstr=" + encName;
             string avwUrl = "https://av-wiki.net/?s=" + encName;
-            string aliasDmmUrl = encAlias != null ? ("https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encAlias + "/sort=date/") : null;
+            string aliasDmmUrl = encAlias != null ? ("https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encAlias + "/limit=120/sort=date/") : null;
             string aliasAvwUrl = encAlias != null ? ("https://av-wiki.net/?s=" + encAlias) : null;
 
             var tasks = new List<Task>();
             tasks.Add(Task.Run(() =>
             {
-                try { dmmHtml = HttpGet(dmmUrl, "age_check_done=1", 6500, ct); }
+                try { dmmHtml = HttpGet(dmmUrl, "age_check_done=1", 9000, ct); }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { if (log != null) log(string.Format("[{0}] DMM DVD 查询失败: {1}", actress.name, ex.Message)); }
             }));
@@ -787,7 +795,7 @@ namespace JableTop20Tracker
             {
                 tasks.Add(Task.Run(() =>
                 {
-                    try { aliasDmmHtml = HttpGet(aliasDmmUrl, "age_check_done=1", 6500, ct); }
+                    try { aliasDmmHtml = HttpGet(aliasDmmUrl, "age_check_done=1", 9000, ct); }
                     catch { }
                 }));
             }
@@ -832,32 +840,77 @@ namespace JableTop20Tracker
                     ParseAvWikiCatalogHtml(aliasAvwHtml, aliasAvwUrl, actress, queryName, seenSet, favSet, cfg, byCode);
             }
 
-            return byCode.Values
-                .OrderBy(x => IsLikelyCompilation(x) ? 1 : 0)
-                .ThenByDescending(x => GetReleaseDateSortKey(x.ReleaseDate))
+            // 3-tier priority (0=Regular AV, 1=VR/Gravure Image DVD, 2=Compilation/Best/Reprint),
+            // preserving DMM sort=date insertion order for released items (DMM omits 発売日 once released!)
+            var orderedList = byCode.Values.ToList();
+            var idxMap = new Dictionary<VideoItem, int>();
+            for (int i = 0; i < orderedList.Count; i++) idxMap[orderedList[i]] = i;
+
+            return orderedList
+                .OrderBy(x => GetCatalogPriorityTier(x))
+                .ThenBy(x => x.Source != null && x.Source.IndexOf("DMM", StringComparison.OrdinalIgnoreCase) >= 0 ? 0 : 1)
+                .ThenByDescending(x => GetUpcomingPriorityKey(x.ReleaseDate, x.StatusTag))
+                .ThenBy(x => idxMap[x])
                 .Take(cfg.maxPerActress)
                 .ToList();
         }
 
-        static bool IsLikelyCompilation(VideoItem it)
+        static readonly Regex RxActressCompilation = new Regex(
+            @"(総集編|オムニバス|詰め合わせ|オールスター|プレコレ|廉価版|復刻版?|ザ・ベスト|THE\s+BEST|\bBEST\s*(?:\d|版|SELECTION|COLLECTION|OF|\b(?![-\s]*(?:MATCH|FRIEND|PARTNER|BODY|SHOT|COUPLE)))|ベスト(?:\d|版|選|セレクション|コレクション|アルバム|盤|\s*$|\s*[！!】\)])|コンプリート(?:BEST|ベスト|BOX|ボックス|版|総集編|コレクション|\d+時間|\d+作品)|\d{1,2}時間\s*(?:スペシャル|SP|BEST|ベスト|総集編|BOX|コンプリート|コレクション|収録|\d枚組|超|\s*$|\s*[！!】\)])|\d{2,}名|複数|\d{2,}人|[3-9]\d本番|\d{3,}本番|150発)",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        static readonly Regex RxVrCode = new Regex(@"^[A-Z0-9]*VR[A-Z0-9]*-\d+$", RegexOptions.Compiled);
+
+        static readonly string[] CompilationCodePrefixes = new[]
         {
-            if (it == null) return false;
+            "OFJE-", "MIZD-", "PPBD-", "KIBD-", "IDBD-", "ONED-", "PBD-", "BBTU-",
+            "JUSD-", "DAZD-", "CJOB-", "KWBD-", "FCDSS-", "RVG-"
+        };
+
+        static readonly string[] GravureImageCodePrefixes = new[]
+        {
+            "OAE-", "FWAY-", "REBD-", "MBR-", "MMR-", "LCDV-", "ENFD-", "TSDS-", "BMD-", "MMRAA-", "SBVD-"
+        };
+
+        // 0 = Regular AV, 1 = VR / Gravure Image Video (rarely on Jable), 2 = Compilation / Best / Reprint
+        static int GetCatalogPriorityTier(VideoItem it)
+        {
+            if (it == null) return 2;
             string code = (it.Code ?? "").Trim().ToUpperInvariant();
-            if (code.StartsWith("OFJE-", StringComparison.Ordinal)
-                || code.StartsWith("MIZD-", StringComparison.Ordinal)
-                || code.StartsWith("PPBD-", StringComparison.Ordinal)
-                || code.StartsWith("KIBD-", StringComparison.Ordinal)
-                || code.StartsWith("IDBD-", StringComparison.Ordinal)
-                || code.StartsWith("ONED-", StringComparison.Ordinal)
-                || code.StartsWith("PBD-", StringComparison.Ordinal)
-                || code.StartsWith("BBTU-", StringComparison.Ordinal))
-                return true;
             string t = it.Title ?? "";
-            return RxCompilation.IsMatch(t)
-                || t.IndexOf("100本番", StringComparison.Ordinal) >= 0
-                || t.IndexOf("150発", StringComparison.Ordinal) >= 0
-                || t.IndexOf("8時間", StringComparison.Ordinal) >= 0
-                || t.IndexOf("12時間", StringComparison.Ordinal) >= 0;
+
+            for (int i = 0; i < CompilationCodePrefixes.Length; i++)
+                if (code.StartsWith(CompilationCodePrefixes[i], StringComparison.Ordinal)) return 2;
+            if (RxActressCompilation.IsMatch(t)) return 2;
+
+            if (RxVrCode.IsMatch(code)
+                || t.IndexOf("【VR】", StringComparison.OrdinalIgnoreCase) >= 0
+                || t.IndexOf("8KVR", StringComparison.OrdinalIgnoreCase) >= 0
+                || t.IndexOf("HQVR", StringComparison.OrdinalIgnoreCase) >= 0
+                || t.IndexOf("ハイクオリティVR", StringComparison.OrdinalIgnoreCase) >= 0)
+                return 1;
+
+            for (int i = 0; i < GravureImageCodePrefixes.Length; i++)
+                if (code.StartsWith(GravureImageCodePrefixes[i], StringComparison.Ordinal)) return 1;
+            if (t.IndexOf("イメージビデオ", StringComparison.Ordinal) >= 0
+                || t.IndexOf("グラビアDVD", StringComparison.OrdinalIgnoreCase) >= 0)
+                return 1;
+
+            return 0;
+        }
+
+        static int GetUpcomingPriorityKey(string releaseDate, string statusTag)
+        {
+            if (string.Equals(releaseDate, "最新发售", StringComparison.Ordinal)) return 99999999;
+            if (string.IsNullOrWhiteSpace(releaseDate)) return 0;
+            DateTime dt;
+            if (DateTime.TryParseExact(releaseDate.Trim(), "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out dt))
+            {
+                // Only bubble up upcoming/preorder dates (>= Today); released items keep DMM sort=date order!
+                if (dt.Date >= DateTime.Today || string.Equals(statusTag, "预约", StringComparison.Ordinal))
+                    return dt.Year * 10000 + dt.Month * 100 + dt.Day;
+            }
+            return 0;
         }
 
         public static List<VideoItem> FetchAll(

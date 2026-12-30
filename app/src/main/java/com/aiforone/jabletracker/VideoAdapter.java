@@ -59,6 +59,8 @@ public class VideoAdapter extends ListAdapter<Models.VideoItem, VideoAdapter.VH>
                     && Objects.equals(o.getDisplaySummary(), n.getDisplaySummary())
                     && Objects.equals(o.statusTag, n.statusTag)
                     && Objects.equals(o.releaseDate, n.releaseDate)
+                    && Objects.equals(o.jablePublishedText, n.jablePublishedText)
+                    && o.jableAgeDays == n.jableAgeDays
                     && Objects.equals(o.source, n.source)
                     && Objects.equals(o.jableUrl, n.jableUrl)
                     && Objects.equals(o.coverUrl, n.coverUrl)
@@ -124,7 +126,7 @@ public class VideoAdapter extends ListAdapter<Models.VideoItem, VideoAdapter.VH>
         h.tvStatusTag.setText(it.statusTag != null ? it.statusTag : "");
 
         StringBuilder meta = new StringBuilder();
-        meta.append("发售：").append(it.releaseDate != null ? it.releaseDate : "-")
+        meta.append("Jable发布：").append(it.getDisplayJablePublished())
                 .append(" · ").append(it.source != null ? it.source : "");
         if (it.studio != null && !it.studio.isEmpty()) {
             meta.append(" · ").append(it.studio);

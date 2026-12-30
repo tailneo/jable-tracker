@@ -114,6 +114,13 @@
                     android:text="含即将发售" />
 
                 <com.google.android.material.chip.Chip
+                    android:id="@+id/chipMaxAge"
+                    style="@style/Widget.Material3.Chip.Assist"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="时间：1年内" />
+
+                <com.google.android.material.chip.Chip
                     android:id="@+id/chipSort"
                     style="@style/Widget.Material3.Chip.Assist"
                     android:layout_width="wrap_content"

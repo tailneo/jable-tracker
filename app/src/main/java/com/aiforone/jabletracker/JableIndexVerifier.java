@@ -59,6 +59,8 @@ public class JableIndexVerifier {
         public String title = "";
         public String snippet = "";
         public boolean hasChineseSub;
+        public String jablePublishedText = "";
+        public long jablePublishedMs = 0L;
         public long checkedAtMs;
     }
 
@@ -73,8 +75,10 @@ public class JableIndexVerifier {
     private static class SearchHit {
         String slug;
         String url;
+        String rawLink = "";
         String title = "";
         String snippet = "";
+        String apiDate = "";
     }
 
     private static class EngineQueryResult {
@@ -213,9 +217,178 @@ public class JableIndexVerifier {
     private static final Pattern RX_BING_U_PARAM = Pattern.compile("[?&]u=(a1[A-Za-z0-9\\-_]+)");
     private static final Pattern RX_DDG_UDDG = Pattern.compile("[?&]uddg=([^&\"']+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_JABLE_URL = Pattern.compile(
-            "https?://(?:www\\.)?jable\\.tv/videos/([A-Za-z0-9_-]+)/?",
+            "https?://(?:(?:www|en|jp)\\.)?jable\\.tv/videos/([A-Za-z0-9_-]+)/?",
             Pattern.CASE_INSENSITIVE
     );
+    private static final Pattern RX_REL_ZH_JA = Pattern.compile(
+            "(?<!\\d)(\\d{1,3})\\s*(分鐘|分钟|分|小時|小时|時間|时间|天|日|週|周|週間|個月|个月|ヶ月|か月|年)\\s*前"
+    );
+    private static final Pattern RX_REL_EN = Pattern.compile(
+            "\\b(\\d{1,3}|a|an)\\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\\s+ago\\b",
+            Pattern.CASE_INSENSITIVE
+    );
+    private static final Pattern RX_EXPLICIT_ISO_DATE = Pattern.compile(
+            "(?:上市[於于]|発売(?:された)?|released?(?:\\s+on)?|上傳[於于]|上传[于於])?\\s*(\\d{4})[-/年](\\d{1,2})[-/月](\\d{1,2})日?",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static class PublishInfo {
+        String displayText = "";
+        int ageDays = -1;
+        long estimatedPublishMs = 0L;
+    }
+
+    private static PublishInfo extractJablePublishInfo(String snippet, String apiDate, long checkedAtMs) {
+        long now = System.currentTimeMillis();
+        long refMs = checkedAtMs > 1577836800000L ? checkedAtMs : now;
+        int cacheDeltaDays = (int) Math.max(0L, (now - refMs) / (24L * 60 * 60 * 1000L));
+
+        String combined = ((apiDate != null ? apiDate : "") + " " + (snippet != null ? snippet : "")).trim();
+        if (combined.isEmpty()) return null;
+
+        int relDays = -1;
+        String rawRelLabel = null;
+
+        Matcher mZh = RX_REL_ZH_JA.matcher(combined);
+        if (mZh.find()) {
+            try {
+                int n = Integer.parseInt(mZh.group(1));
+                String unit = mZh.group(2);
+                if ("分鐘".equals(unit) || "分钟".equals(unit) || "分".equals(unit)) {
+                    relDays = 0; rawRelLabel = "刚刚";
+                } else if ("小時".equals(unit) || "小时".equals(unit) || "時間".equals(unit) || "时间".equals(unit)) {
+                    relDays = 0; rawRelLabel = n + "小时前";
+                } else if ("天".equals(unit) || "日".equals(unit)) {
+                    relDays = n; rawRelLabel = n + "天前";
+                } else if ("週".equals(unit) || "周".equals(unit) || "週間".equals(unit)) {
+                    relDays = n * 7; rawRelLabel = n + "周前";
+                } else if ("個月".equals(unit) || "个月".equals(unit) || "ヶ月".equals(unit) || "か月".equals(unit)) {
+                    relDays = n * 30; rawRelLabel = n + "个月前";
+                } else if ("年".equals(unit)) {
+                    relDays = n * 365; rawRelLabel = n + "年前";
+                }
+            } catch (NumberFormatException ignored) {
+            }
+        }
+
+        if (relDays < 0) {
+            Matcher mEn = RX_REL_EN.matcher(combined);
+            if (mEn.find()) {
+                String tok = mEn.group(1).toLowerCase(Locale.US);
+                int n = ("a".equals(tok) || "an".equals(tok)) ? 1 : 0;
+                if (n == 0) {
+                    try { n = Integer.parseInt(tok); } catch (NumberFormatException ignored) {}
+                }
+                String unit = mEn.group(2).toLowerCase(Locale.US);
+                if (unit.startsWith("min")) { relDays = 0; rawRelLabel = "刚刚"; }
+                else if (unit.startsWith("hour") || unit.startsWith("hr")) { relDays = 0; rawRelLabel = n + "小时前"; }
+                else if (unit.startsWith("day")) { relDays = n; rawRelLabel = n + "天前"; }
+                else if (unit.startsWith("week")) { relDays = n * 7; rawRelLabel = n + "周前"; }
+                else if (unit.startsWith("month")) { relDays = n * 30; rawRelLabel = n + "个月前"; }
+                else if (unit.startsWith("year")) { relDays = n * 365; rawRelLabel = n + "年前"; }
+            }
+        }
+
+        if (relDays < 0 && (combined.toLowerCase(Locale.US).contains("yesterday") || combined.contains("昨天"))) {
+            relDays = 1;
+            rawRelLabel = "1天前";
+        }
+
+        if (relDays >= 0) {
+            PublishInfo info = new PublishInfo();
+            info.estimatedPublishMs = refMs - relDays * 24L * 60 * 60 * 1000L;
+            info.ageDays = relDays + cacheDeltaDays;
+            info.displayText = cacheDeltaDays >= 2 ? formatAgeDaysLabel(info.ageDays) : rawRelLabel;
+            return info;
+        }
+
+        Date explicit = tryParseExplicitDate(apiDate);
+        if (explicit == null) explicit = tryParseExplicitDate(snippet);
+        if (explicit != null) {
+            PublishInfo info = new PublishInfo();
+            info.estimatedPublishMs = explicit.getTime();
+            info.ageDays = (int) Math.max(0L, (now - explicit.getTime()) / (24L * 60 * 60 * 1000L));
+            info.displayText = new SimpleDateFormat("yyyy/MM/dd", Locale.US).format(explicit);
+            return info;
+        }
+        return null;
+    }
+
+    private static Date tryParseExplicitDate(String text) {
+        if (text == null || text.trim().isEmpty()) return null;
+        Matcher m = RX_EXPLICIT_ISO_DATE.matcher(text);
+        if (m.find()) {
+            try {
+                int y = Integer.parseInt(m.group(1));
+                int mo = Integer.parseInt(m.group(2));
+                int d = Integer.parseInt(m.group(3));
+                if (y >= 2015 && y <= 2035 && mo >= 1 && mo <= 12 && d >= 1 && d <= 31) {
+                    SimpleDateFormat sdf = new SimpleDateFormat("yyyy-M-d", Locale.US);
+                    sdf.setLenient(false);
+                    return sdf.parse(y + "-" + mo + "-" + d);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        String[] fmts = {"MMM d, yyyy", "MMMM d, yyyy", "yyyy-MM-dd", "yyyy/MM/dd"};
+        for (String fmt : fmts) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat(fmt, Locale.US);
+                sdf.setLenient(false);
+                Date dt = sdf.parse(text.trim());
+                if (dt != null && dt.getTime() > 1420070400000L) return dt;
+            } catch (Exception ignored) {
+            }
+        }
+        return null;
+    }
+
+    public static String formatAgeDaysLabel(int days) {
+        if (days <= 0) return "今天";
+        if (days < 7) return days + "天前";
+        if (days < 30) return (days / 7) + "周前";
+        if (days < 365) return Math.max(1, days / 30) + "个月前";
+        return Math.max(1, days / 365) + "年前";
+    }
+
+    public static int getEffectiveAgeDays(Models.VideoItem it) {
+        if (it == null) return -1;
+        if (it.jableAgeDays >= 0) return it.jableAgeDays;
+        if (it.releaseDate != null && it.releaseDate.trim().matches("^\\d{4}/\\d{2}/\\d{2}$")) {
+            try {
+                SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd", Locale.US);
+                sdf.setLenient(false);
+                Date dt = sdf.parse(it.releaseDate.trim());
+                if (dt != null) {
+                    return (int) ((System.currentTimeMillis() - dt.getTime()) / (24L * 60 * 60 * 1000L));
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        return -1;
+    }
+
+    public static boolean isWithinMaxAge(Models.VideoItem it, int maxAgeDays) {
+        if (it == null || maxAgeDays <= 0) return true;
+        int age = getEffectiveAgeDays(it);
+        if (age < 0) return true;
+        return age <= maxAgeDays;
+    }
+
+    public static long getJableRecencySortKey(Models.VideoItem it) {
+        if (it == null) return 0L;
+        if (it.jableAgeDays >= 0) {
+            return 200_000_000L - Math.min(10_000_000L, it.jableAgeDays);
+        }
+        if (it.releaseDate != null && it.releaseDate.trim().matches("^\\d{4}/\\d{2}/\\d{2}$")) {
+            try {
+                String digits = it.releaseDate.trim().replace("/", "");
+                return 100_000_000L + Long.parseLong(digits);
+            } catch (Exception ignored) {
+            }
+        }
+        return it.jableVerified ? 50_000_000L : 0L;
+    }
     private static final Pattern RX_JABLE_ENCODED_URL = Pattern.compile(
             "jable\\.tv%2[fF]videos%2[fF]([A-Za-z0-9_%-]+)",
             Pattern.CASE_INSENSITIVE
@@ -268,6 +441,8 @@ public class JableIndexVerifier {
                         rec.title = o.optString("title", "");
                         rec.snippet = o.optString("snippet", "");
                         rec.hasChineseSub = o.optBoolean("hasChineseSub", false);
+                        rec.jablePublishedText = o.optString("jablePublishedText", "");
+                        rec.jablePublishedMs = o.optLong("jablePublishedMs", 0L);
                         rec.checkedAtMs = o.optLong("checkedAtMs", 0L);
                         CACHE.put(code.toUpperCase(Locale.US), rec);
                     }
@@ -309,6 +484,8 @@ public class JableIndexVerifier {
                     o.put("title", r.title != null ? r.title : "");
                     o.put("snippet", r.snippet != null ? r.snippet : "");
                     o.put("hasChineseSub", r.hasChineseSub);
+                    o.put("jablePublishedText", r.jablePublishedText != null ? r.jablePublishedText : "");
+                    o.put("jablePublishedMs", r.jablePublishedMs);
                     o.put("checkedAtMs", r.checkedAtMs);
                     root.put(e.getKey(), o);
                 }
@@ -567,6 +744,25 @@ public class JableIndexVerifier {
                     item.summary = rec.snippet;
                 }
             }
+            if (rec.jablePublishedMs > 0L) {
+                int effDays = (int) Math.max(0L, (System.currentTimeMillis() - rec.jablePublishedMs) / (24L * 60 * 60 * 1000L));
+                int deltaSinceCheck = (int) Math.max(0L, (System.currentTimeMillis() - rec.checkedAtMs) / (24L * 60 * 60 * 1000L));
+                item.jableAgeDays = effDays;
+                if (rec.jablePublishedText != null && !rec.jablePublishedText.isEmpty()
+                        && (deltaSinceCheck < 2 || rec.jablePublishedText.contains("/"))) {
+                    item.jablePublishedText = rec.jablePublishedText;
+                } else {
+                    item.jablePublishedText = formatAgeDaysLabel(effDays);
+                }
+            } else {
+                PublishInfo pi = extractJablePublishInfo(rec.snippet, rec.jablePublishedText, rec.checkedAtMs);
+                if (pi != null) {
+                    item.jablePublishedText = pi.displayText;
+                    item.jableAgeDays = pi.ageDays;
+                } else if (rec.jablePublishedText != null && !rec.jablePublishedText.isEmpty()) {
+                    item.jablePublishedText = rec.jablePublishedText;
+                }
+            }
         }
     }
 
@@ -740,14 +936,17 @@ public class JableIndexVerifier {
                         String link = item.optString("link", "");
                         String title = item.optString("title", "");
                         String snippet = item.optString("snippet", "");
+                        String apiDate = item.optString("date", "");
                         String slug = extractFirstJableSlug(link);
                         if (slug == null) slug = extractFirstJableSlug(snippet);
                         if (slug != null) {
                             SearchHit h = new SearchHit();
                             h.slug = slug;
                             h.url = "https://jable.tv/videos/" + slug + "/";
+                            h.rawLink = link;
                             h.title = cleanHtmlText(title);
                             h.snippet = cleanHtmlText(snippet);
+                            h.apiDate = apiDate;
                             res.hits.add(h);
                         }
                     }
@@ -798,14 +997,18 @@ public class JableIndexVerifier {
                         String link = item.optString("url", "");
                         String title = item.optString("title", "");
                         String desc = item.optString("description", "");
+                        String apiDate = item.optString("page_age", "");
+                        if (apiDate.isEmpty()) apiDate = item.optString("age", "");
                         String slug = extractFirstJableSlug(link);
                         if (slug == null) slug = extractFirstJableSlug(desc);
                         if (slug != null) {
                             SearchHit h = new SearchHit();
                             h.slug = slug;
                             h.url = "https://jable.tv/videos/" + slug + "/";
+                            h.rawLink = link;
                             h.title = cleanHtmlText(title);
                             h.snippet = cleanHtmlText(desc);
+                            h.apiDate = apiDate;
                             res.hits.add(h);
                         }
                     }
@@ -1316,6 +1519,8 @@ public class JableIndexVerifier {
         String title;
         String snippet;
         boolean hasChineseSub;
+        boolean isChinesePage;
+        PublishInfo publishInfo;
     }
 
     private static void matchHitsAgainstCodes(
@@ -1330,6 +1535,9 @@ public class JableIndexVerifier {
                 IndexRecord prev = out.get(code);
                 if (prev == null || (rec.hasChineseSub && !prev.hasChineseSub)) {
                     out.put(code, rec);
+                } else if (prev.jablePublishedMs == 0L && rec.jablePublishedMs > 0L) {
+                    prev.jablePublishedMs = rec.jablePublishedMs;
+                    prev.jablePublishedText = rec.jablePublishedText;
                 }
             }
         }
@@ -1339,12 +1547,20 @@ public class JableIndexVerifier {
         if (hits == null || hits.isEmpty() || codeUpper == null || codeUpper.isEmpty()) return null;
         String codeLower = codeUpper.toLowerCase(Locale.US);
         Candidate best = null;
+        PublishInfo mergedPublish = null;
+        long now = System.currentTimeMillis();
 
         for (SearchHit h : hits) {
             if (h == null || h.slug == null || h.slug.isEmpty()) continue;
             String slugLower = h.slug.toLowerCase(Locale.US);
             int prio = slugPriority(slugLower, codeLower);
             if (prio == Integer.MAX_VALUE) continue;
+
+            // Extract Jable publish timestamp from RAW snippet + apiDate BEFORE cleanJableSnippet strips it!
+            PublishInfo pi = extractJablePublishInfo(h.snippet, h.apiDate, now);
+            if (pi != null && mergedPublish == null) {
+                mergedPublish = pi;
+            }
 
             Candidate c = new Candidate();
             c.priority = prio;
@@ -1354,6 +1570,9 @@ public class JableIndexVerifier {
             c.hasChineseSub = (prio == 1)
                     || containsChineseSubHint(h.title)
                     || containsChineseSubHint(h.snippet);
+            String rl = h.rawLink != null ? h.rawLink.toLowerCase(Locale.US) : "";
+            c.isChinesePage = !(rl.contains("en.jable.tv") || rl.contains("lang=en"));
+            c.publishInfo = pi;
 
             if (isBetter(c, best)) {
                 best = c;
@@ -1361,13 +1580,19 @@ public class JableIndexVerifier {
         }
 
         if (best == null) return null;
+        PublishInfo finalPub = best.publishInfo != null ? best.publishInfo : mergedPublish;
+
         IndexRecord rec = new IndexRecord();
         rec.verified = true;
         rec.url = best.url;
         rec.title = best.title;
         rec.snippet = best.snippet;
         rec.hasChineseSub = best.hasChineseSub;
-        rec.checkedAtMs = System.currentTimeMillis();
+        if (finalPub != null) {
+            rec.jablePublishedText = finalPub.displayText;
+            rec.jablePublishedMs = finalPub.estimatedPublishMs;
+        }
+        rec.checkedAtMs = now;
         return rec;
     }
 
@@ -1375,8 +1600,10 @@ public class JableIndexVerifier {
         if (b == null) return true;
         if (a.priority != b.priority) return a.priority < b.priority;
         if (a.hasChineseSub != b.hasChineseSub) return a.hasChineseSub;
-        int scoreA = (a.title.isEmpty() ? 0 : 2) + (a.snippet.isEmpty() ? 0 : 1);
-        int scoreB = (b.title.isEmpty() ? 0 : 2) + (b.snippet.isEmpty() ? 0 : 1);
+        int scoreA = (a.title.isEmpty() ? 0 : 2) + (a.snippet.isEmpty() ? 0 : 1)
+                + (a.publishInfo != null ? 3 : 0) + (a.isChinesePage ? 2 : 0);
+        int scoreB = (b.title.isEmpty() ? 0 : 2) + (b.snippet.isEmpty() ? 0 : 1)
+                + (b.publishInfo != null ? 3 : 0) + (b.isChinesePage ? 2 : 0);
         return scoreA > scoreB;
     }
 

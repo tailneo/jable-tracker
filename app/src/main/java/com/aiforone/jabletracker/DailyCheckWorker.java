@@ -47,6 +47,7 @@ public class DailyCheckWorker extends Worker {
             List<Models.VideoItem> fresh = new ArrayList<>();
             for (Models.VideoItem it : all) {
                 if (cfg.onlyJableIndexed && !it.jableVerified) continue;
+                if (!JableIndexVerifier.isWithinMaxAge(it, cfg.maxAgeDays)) continue;
                 if (it.isNew) fresh.add(it);
             }
             if (!fresh.isEmpty()) {

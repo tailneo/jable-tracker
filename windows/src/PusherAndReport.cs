@@ -27,8 +27,8 @@ namespace JableTop20Tracker
                 var entry = new StringBuilder();
                 string subTag = it.HasChineseSub ? " [中字]" : "";
                 string favTag = it.IsFavorite ? " ★" : "";
-                entry.AppendLine(string.Format("- **#{0} {1}** | `{2}`{3}{4} ({5} {6})",
-                    it.ActressRank, it.ActressName, it.Code, subTag, favTag, it.StatusTag, it.ReleaseDate));
+                entry.AppendLine(string.Format("- **#{0} {1}** | `{2}`{3}{4} (Jable发布: {5})",
+                    it.ActressRank, it.ActressName, it.Code, subTag, favTag, it.DisplayJablePublished));
 
                 string title = (it.DisplayTitle ?? "").Replace("\r", " ").Replace("\n", " ").Trim();
                 if (title.Length > 110) title = title.Substring(0, 110) + "...";
@@ -320,7 +320,7 @@ namespace JableTop20Tracker
                 sb.AppendLine(string.Format("<div class='title'>{0}</div>", Esc(it.DisplayTitle)));
                 if (!string.IsNullOrWhiteSpace(it.Title) && !string.Equals(it.Title, it.DisplayTitle, StringComparison.Ordinal))
                     sb.AppendLine(string.Format("<div class='orig'>原题：{0}</div>", Esc(it.Title)));
-                sb.AppendLine(string.Format("<div class='date'>发售/状态：{0} ｜ 来源：{1}</div>", Esc(it.ReleaseDate), Esc(it.Source)));
+                sb.AppendLine(string.Format("<div class='date'>Jable发布：{0} ｜ 来源：{1}</div>", Esc(it.DisplayJablePublished), Esc(it.Source)));
                 sb.AppendLine("</div></div>");
                 if (!string.IsNullOrWhiteSpace(it.DisplayIntro) && !string.Equals(it.DisplayIntro, it.DisplayTitle, StringComparison.Ordinal))
                     sb.AppendLine(string.Format("<div class='intro'>{0}</div>", Esc(it.DisplayIntro)));

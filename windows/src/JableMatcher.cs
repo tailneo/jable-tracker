@@ -242,9 +242,11 @@ namespace JableTop20Tracker
         class SearchHit
         {
             public string Url;
+            public string RawLink;
             public string Slug;
             public string Title;
             public string Snippet;
+            public string ApiDate;
         }
 
         class EngineProbeResult
@@ -291,7 +293,7 @@ namespace JableTop20Tracker
         static readonly Regex RxDdgLink = new Regex(@"<a\b[^>]*class=""[^""]*result__a[^""]*""[^>]+href=""([^""]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxDdgSnippet = new Regex(@"class=""[^""]*result__snippet[^""]*""[^>]*>([\s\S]*?)</(?:a|div|span)>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        static readonly Regex RxJableVideoUrl = new Regex(@"https?://(?:www\.)?jable\.tv/videos/([a-z0-9][a-z0-9_-]{2,48})(?:/|\b|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxJableVideoUrl = new Regex(@"https?://(?:(?:www|en|jp)\.)?jable\.tv/videos/([a-z0-9][a-z0-9_-]{2,48})(?:/|\?|\b|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxJableEncodedUrl = new Regex(@"jable\.tv%2[fF]videos%2[fF]([a-z0-9][a-z0-9_-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxJableBarePath = new Regex(@"jable\.tv\s*(?:/|›|&rsaquo;|>)\s*videos\s*(?:/|›|&rsaquo;|>)\s*([a-z0-9][a-z0-9_-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxBingUParam = new Regex(@"[?&]u=(a1[A-Za-z0-9\-_]+)", RegexOptions.Compiled);
@@ -299,6 +301,175 @@ namespace JableTop20Tracker
 
         static readonly Regex RxCnSubSuffix = new Regex(@"^(?:c\d*|ch|cn|uc)(?:[-_]\d+)?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxOtherValidSuffix = new Regex(@"^(?:u|r|hd|4k|v\d+|\d{1,2}|[a-z]{1,2}\d?)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        // Jable publish time extraction patterns (handles ZH-TW, ZH-CN, JA, EN snippets + API dates)
+        static readonly Regex RxRelZhJa = new Regex(@"(?<!\d)(\d{1,3})\s*(分鐘|分钟|分|小時|小时|時間|时间|天|日|週|周|週間|個月|个月|ヶ月|か月|年)\s*前", RegexOptions.Compiled);
+        static readonly Regex RxRelEn = new Regex(@"\b(\d{1,3}|a|an)\s+(minutes?|mins?|hours?|hrs?|days?|weeks?|months?|years?)\s+ago\b", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxExplicitIsoDate = new Regex(@"(?:上市[於于]|発売(?:された)?|released?(?:\s+on)?|上傳[於于]|上传[于於])?\s*(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})日?", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+        public static bool TryExtractJablePublishInfo(
+            string snippet,
+            string apiDate,
+            DateTime checkedAtUtc,
+            out string displayText,
+            out int ageDays,
+            out DateTime estimatedPublishUtc)
+        {
+            displayText = "";
+            ageDays = -1;
+            estimatedPublishUtc = DateTime.MinValue;
+
+            DateTime refUtc = (checkedAtUtc > new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc))
+                ? checkedAtUtc
+                : DateTime.UtcNow;
+            int cacheDeltaDays = Math.Max(0, (int)(DateTime.UtcNow - refUtc).TotalDays);
+
+            string combined = ((apiDate ?? "") + " " + (snippet ?? "")).Trim();
+            if (string.IsNullOrEmpty(combined)) return false;
+
+            // 1. Prefer Jable's explicit upload relative age (e.g. "3 天前", "4 weeks ago", "1 個月前", "7 ヶ月前", "1 年前")
+            int relDays = -1;
+            string rawRelLabel = null;
+
+            var mZh = RxRelZhJa.Match(combined);
+            if (mZh.Success)
+            {
+                int n;
+                if (int.TryParse(mZh.Groups[1].Value, out n) && n >= 0)
+                {
+                    string unit = mZh.Groups[2].Value;
+                    if (unit == "分鐘" || unit == "分钟" || unit == "分") { relDays = 0; rawRelLabel = "刚刚"; }
+                    else if (unit == "小時" || unit == "小时" || unit == "時間" || unit == "时间") { relDays = 0; rawRelLabel = n + "小时前"; }
+                    else if (unit == "天" || unit == "日") { relDays = n; rawRelLabel = n + "天前"; }
+                    else if (unit == "週" || unit == "周" || unit == "週間") { relDays = n * 7; rawRelLabel = n + "周前"; }
+                    else if (unit == "個月" || unit == "个月" || unit == "ヶ月" || unit == "か月") { relDays = n * 30; rawRelLabel = n + "个月前"; }
+                    else if (unit == "年") { relDays = n * 365; rawRelLabel = n + "年前"; }
+                }
+            }
+
+            if (relDays < 0)
+            {
+                var mEn = RxRelEn.Match(combined);
+                if (mEn.Success)
+                {
+                    string numTok = mEn.Groups[1].Value.ToLowerInvariant();
+                    int n = (numTok == "a" || numTok == "an") ? 1 : 0;
+                    if (n == 0) int.TryParse(numTok, out n);
+                    string unit = mEn.Groups[2].Value.ToLowerInvariant();
+                    if (unit.StartsWith("min")) { relDays = 0; rawRelLabel = "刚刚"; }
+                    else if (unit.StartsWith("hour") || unit.StartsWith("hr")) { relDays = 0; rawRelLabel = n + "小时前"; }
+                    else if (unit.StartsWith("day")) { relDays = n; rawRelLabel = n + "天前"; }
+                    else if (unit.StartsWith("week")) { relDays = n * 7; rawRelLabel = n + "周前"; }
+                    else if (unit.StartsWith("month")) { relDays = n * 30; rawRelLabel = n + "个月前"; }
+                    else if (unit.StartsWith("year")) { relDays = n * 365; rawRelLabel = n + "年前"; }
+                }
+            }
+
+            if (relDays < 0 && (combined.IndexOf("yesterday", StringComparison.OrdinalIgnoreCase) >= 0 || combined.IndexOf("昨天", StringComparison.Ordinal) >= 0))
+            {
+                relDays = 1;
+                rawRelLabel = "1天前";
+            }
+
+            if (relDays >= 0)
+            {
+                estimatedPublishUtc = refUtc.AddDays(-relDays);
+                ageDays = relDays + cacheDeltaDays;
+                displayText = cacheDeltaDays >= 2 ? FormatAgeDaysLabel(ageDays) : rawRelLabel;
+                return true;
+            }
+
+            // 2. Fallback: explicit date in snippet or API date (e.g. "上市於2026-10-29", "Nov 14, 2026")
+            DateTime explicitDt;
+            if (TryParseExplicitDate(apiDate, out explicitDt) || TryParseExplicitDate(snippet, out explicitDt))
+            {
+                estimatedPublishUtc = DateTime.SpecifyKind(explicitDt.Date, DateTimeKind.Utc);
+                ageDays = Math.Max(0, (int)(DateTime.UtcNow.Date - explicitDt.Date).TotalDays);
+                displayText = explicitDt.ToString("yyyy/MM/dd");
+                return true;
+            }
+
+            return false;
+        }
+
+        static bool TryParseExplicitDate(string text, out DateTime dt)
+        {
+            dt = DateTime.MinValue;
+            if (string.IsNullOrWhiteSpace(text)) return false;
+
+            var m = RxExplicitIsoDate.Match(text);
+            if (m.Success)
+            {
+                int y, mo, d;
+                if (int.TryParse(m.Groups[1].Value, out y)
+                    && int.TryParse(m.Groups[2].Value, out mo)
+                    && int.TryParse(m.Groups[3].Value, out d)
+                    && y >= 2015 && y <= DateTime.UtcNow.Year + 2
+                    && mo >= 1 && mo <= 12 && d >= 1 && d <= 31)
+                {
+                    try
+                    {
+                        dt = new DateTime(y, mo, d);
+                        return true;
+                    }
+                    catch { }
+                }
+            }
+
+            DateTime parsed;
+            if (DateTime.TryParse(text.Trim(), CultureInfo.InvariantCulture, DateTimeStyles.AllowWhiteSpaces, out parsed)
+                && parsed.Year >= 2015 && parsed.Year <= DateTime.UtcNow.Year + 2)
+            {
+                dt = parsed;
+                return true;
+            }
+            return false;
+        }
+
+        public static string FormatAgeDaysLabel(int days)
+        {
+            if (days <= 0) return "今天";
+            if (days < 7) return days + "天前";
+            if (days < 30) return (days / 7) + "周前";
+            if (days < 365) return Math.Max(1, days / 30) + "个月前";
+            return Math.Max(1, days / 365) + "年前";
+        }
+
+        public static int GetEffectiveAgeDays(VideoItem it)
+        {
+            if (it == null) return -1;
+            if (it.JableAgeDays >= 0) return it.JableAgeDays;
+            if (!string.IsNullOrWhiteSpace(it.ReleaseDate))
+            {
+                DateTime rel;
+                if (DateTime.TryParseExact(it.ReleaseDate.Trim(), "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out rel))
+                {
+                    return (int)(DateTime.Today - rel.Date).TotalDays;
+                }
+            }
+            return -1;
+        }
+
+        public static bool IsWithinMaxAge(VideoItem it, int maxAgeDays)
+        {
+            if (it == null || maxAgeDays <= 0) return true;
+            int age = GetEffectiveAgeDays(it);
+            if (age < 0) return true; // Future pre-orders or unknown date: keep
+            return age <= maxAgeDays;
+        }
+
+        public static int GetJableRecencySortKey(VideoItem it)
+        {
+            if (it == null) return 0;
+            if (it.JableAgeDays >= 0)
+            {
+                // Higher = newer; known Jable publish times stay cleanly ahead of unknown dates
+                return 200000000 - Math.Min(10000000, it.JableAgeDays);
+            }
+            int dmmKey = Fetcher.GetReleaseDateSortKey(it.ReleaseDate);
+            if (dmmKey > 0) return 100000000 + dmmKey;
+            return it.JableMatched ? 50000000 : 0;
+        }
 
         static string DecodeRedirectUrl(string raw)
         {
@@ -702,6 +873,7 @@ namespace JableTop20Tracker
                                     string link = obj.ContainsKey("link") ? Convert.ToString(obj["link"]) : "";
                                     string title = obj.ContainsKey("title") ? Convert.ToString(obj["title"]) : "";
                                     string snip = obj.ContainsKey("snippet") ? Convert.ToString(obj["snippet"]) : "";
+                                    string apiDate = obj.ContainsKey("date") ? Convert.ToString(obj["date"]) : "";
                                     string slug = ExtractJableSlug(link) ?? ExtractJableSlug(snip);
                                     if (!string.IsNullOrEmpty(slug))
                                     {
@@ -709,8 +881,10 @@ namespace JableTop20Tracker
                                         {
                                             Slug = slug,
                                             Url = "https://jable.tv/videos/" + slug + "/",
+                                            RawLink = link,
                                             Title = Fetcher.CleanText(title),
-                                            Snippet = CleanJableSnippet(snip)
+                                            Snippet = CleanJableSnippet(snip),
+                                            ApiDate = apiDate
                                         });
                                     }
                                 }
@@ -777,6 +951,8 @@ namespace JableTop20Tracker
                                 string link = obj.ContainsKey("url") ? Convert.ToString(obj["url"]) : "";
                                 string title = obj.ContainsKey("title") ? Convert.ToString(obj["title"]) : "";
                                 string snip = obj.ContainsKey("description") ? Convert.ToString(obj["description"]) : "";
+                                string apiDate = obj.ContainsKey("page_age") ? Convert.ToString(obj["page_age"])
+                                    : (obj.ContainsKey("age") ? Convert.ToString(obj["age"]) : "");
                                 string slug = ExtractJableSlug(link) ?? ExtractJableSlug(snip);
                                 if (!string.IsNullOrEmpty(slug))
                                 {
@@ -784,8 +960,10 @@ namespace JableTop20Tracker
                                     {
                                         Slug = slug,
                                         Url = "https://jable.tv/videos/" + slug + "/",
+                                        RawLink = link,
                                         Title = Fetcher.CleanText(title),
-                                        Snippet = CleanJableSnippet(snip)
+                                        Snippet = CleanJableSnippet(snip),
+                                        ApiDate = apiDate
                                     });
                                 }
                             }
@@ -1218,6 +1396,10 @@ namespace JableTop20Tracker
             SearchHit best = null;
             int bestScore = -1;
 
+            // Also track best publish info across ALL matching hits for this code (e.g. combining -c URL with dated snippet)
+            string mergedDateSnippet = null;
+            string mergedApiDate = null;
+
             foreach (var h in hits)
             {
                 if (h == null || string.IsNullOrEmpty(h.Slug)) continue;
@@ -1225,10 +1407,26 @@ namespace JableTop20Tracker
                 int score = EvaluateSlugScore(h.Slug.ToLowerInvariant(), codeLower, out isSubSlug);
                 if (score <= 0) continue;
 
+                string tmpTxt;
+                int tmpAge;
+                DateTime tmpUtc;
+                bool hasPub = TryExtractJablePublishInfo(h.Snippet, h.ApiDate, DateTime.UtcNow, out tmpTxt, out tmpAge, out tmpUtc);
+                if (hasPub && string.IsNullOrEmpty(mergedDateSnippet))
+                {
+                    mergedDateSnippet = h.Snippet;
+                    mergedApiDate = h.ApiDate;
+                }
+
                 if (!isSubSlug && (ContainsChineseSubHint(h.Title) || ContainsChineseSubHint(h.Snippet)))
                     score += 8;
                 if (!string.IsNullOrEmpty(h.Title)) score += 2;
                 if (!string.IsNullOrEmpty(h.Snippet)) score += 1;
+                if (hasPub) score += 3;
+                // Prefer Chinese/default jable.tv pages over en.jable.tv / ?lang=en
+                string rl = h.RawLink ?? "";
+                bool isEnglishPage = rl.IndexOf("en.jable.tv", StringComparison.OrdinalIgnoreCase) >= 0
+                    || rl.IndexOf("lang=en", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (!isEnglishPage) score += 2;
 
                 if (score > bestScore)
                 {
@@ -1236,6 +1434,26 @@ namespace JableTop20Tracker
                     best = h;
                 }
             }
+
+            if (best != null && !string.IsNullOrEmpty(mergedDateSnippet))
+            {
+                string bestTxt;
+                int bestAge;
+                DateTime bestUtc;
+                if (!TryExtractJablePublishInfo(best.Snippet, best.ApiDate, DateTime.UtcNow, out bestTxt, out bestAge, out bestUtc))
+                {
+                    best = new SearchHit
+                    {
+                        Url = best.Url,
+                        RawLink = best.RawLink,
+                        Slug = best.Slug,
+                        Title = best.Title,
+                        Snippet = !string.IsNullOrWhiteSpace(best.Snippet) ? best.Snippet : mergedDateSnippet,
+                        ApiDate = !string.IsNullOrWhiteSpace(mergedApiDate) ? mergedApiDate : mergedDateSnippet
+                    };
+                }
+            }
+
             return best;
         }
 
@@ -1250,6 +1468,44 @@ namespace JableTop20Tracker
                 item.HasChineseSub = entry.hasChineseSub;
                 if (!string.IsNullOrWhiteSpace(entry.jableTitle)) item.JableTitle = entry.jableTitle;
                 if (!string.IsNullOrWhiteSpace(entry.jableSnippet)) item.JableSnippet = entry.jableSnippet;
+
+                DateTime checkedUtc = DateTime.UtcNow;
+                DateTime parsedChecked;
+                if (!string.IsNullOrWhiteSpace(entry.checkedAtUtc)
+                    && DateTime.TryParse(entry.checkedAtUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out parsedChecked))
+                {
+                    checkedUtc = parsedChecked;
+                }
+
+                // Prefer stored jablePublishedUtc/Text; fallback to parsing cached jableSnippet (seamless upgrade for old caches!)
+                DateTime storedPubUtc;
+                if (!string.IsNullOrWhiteSpace(entry.jablePublishedUtc)
+                    && DateTime.TryParse(entry.jablePublishedUtc, CultureInfo.InvariantCulture, DateTimeStyles.AdjustToUniversal | DateTimeStyles.AssumeUniversal, out storedPubUtc)
+                    && storedPubUtc.Year >= 2015)
+                {
+                    int effDays = Math.Max(0, (int)(DateTime.UtcNow - storedPubUtc).TotalDays);
+                    item.JableAgeDays = effDays;
+                    int deltaSinceCheck = Math.Max(0, (int)(DateTime.UtcNow - checkedUtc).TotalDays);
+                    if (!string.IsNullOrWhiteSpace(entry.jablePublishedText) && (deltaSinceCheck < 2 || entry.jablePublishedText.Contains("/")))
+                        item.JablePublishedText = entry.jablePublishedText;
+                    else
+                        item.JablePublishedText = FormatAgeDaysLabel(effDays);
+                }
+                else
+                {
+                    string pubTxt;
+                    int pubDays;
+                    DateTime pubUtc;
+                    if (TryExtractJablePublishInfo(entry.jableSnippet, entry.jablePublishedText, checkedUtc, out pubTxt, out pubDays, out pubUtc))
+                    {
+                        item.JablePublishedText = pubTxt;
+                        item.JableAgeDays = pubDays;
+                    }
+                    else if (!string.IsNullOrWhiteSpace(entry.jablePublishedText))
+                    {
+                        item.JablePublishedText = entry.jablePublishedText;
+                    }
+                }
             }
             PreserveCachedMetadata(item, entry);
         }
@@ -1263,12 +1519,22 @@ namespace JableTop20Tracker
                 || ContainsChineseSubHint(best.Title)
                 || ContainsChineseSubHint(best.Snippet);
 
+            string pubTxt;
+            int pubDays;
+            DateTime pubUtc;
+            bool hasPub = TryExtractJablePublishInfo(best.Snippet, best.ApiDate, DateTime.UtcNow, out pubTxt, out pubDays, out pubUtc);
+
             item.JableMatched = true;
             item.JableMatchState = "matched";
             item.MatchedJableUrl = best.Url;
             item.HasChineseSub = hasCnSub;
             if (!string.IsNullOrWhiteSpace(cleanTitle)) item.JableTitle = cleanTitle;
             if (!string.IsNullOrWhiteSpace(best.Snippet)) item.JableSnippet = best.Snippet;
+            if (hasPub)
+            {
+                item.JablePublishedText = pubTxt;
+                item.JableAgeDays = pubDays;
+            }
 
             var existing = VideoCacheStore.Get(item.Code) ?? new VideoCacheEntry { code = item.Code };
             existing.state = "matched";
@@ -1276,6 +1542,11 @@ namespace JableTop20Tracker
             existing.hasChineseSub = hasCnSub;
             if (!string.IsNullOrWhiteSpace(cleanTitle)) existing.jableTitle = cleanTitle;
             if (!string.IsNullOrWhiteSpace(best.Snippet)) existing.jableSnippet = best.Snippet;
+            if (hasPub)
+            {
+                existing.jablePublishedText = pubTxt;
+                if (pubUtc > DateTime.MinValue) existing.jablePublishedUtc = pubUtc.ToString("o");
+            }
             existing.checkedAtUtc = DateTime.UtcNow.ToString("o");
             VideoCacheStore.Set(item.Code, existing);
         }

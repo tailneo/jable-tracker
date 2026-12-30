@@ -608,6 +608,16 @@ namespace JableTop20Tracker
                 var rdM = RxReleaseDate.Match(li);
                 if (rdM.Success) relDate = rdM.Groups[1].Value;
 
+                // Skip catalog items with explicit DMM release date older than 1 year (365 days)
+                if (!string.IsNullOrEmpty(relDate))
+                {
+                    DateTime parsedRel;
+                    if (DateTime.TryParseExact(relDate, "yyyy/MM/dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out parsedRel))
+                    {
+                        if (parsedRel < DateTime.Today.AddDays(-365)) continue;
+                    }
+                }
+
                 string cover = "";
                 var imgM = RxImgSrc.Match(li);
                 if (imgM.Success)
@@ -668,10 +678,11 @@ namespace JableTop20Tracker
             Dictionary<string, VideoItem> byCode)
         {
             if (string.IsNullOrEmpty(avwHtml)) return;
+            int maxAvwOnly = Math.Min(4, Math.Max(2, cfg.maxPerActress));
             int added = 0;
             foreach (Match artM in RxAvWikiArticle.Matches(avwHtml))
             {
-                if (added >= cfg.maxPerActress) break;
+                if (added >= maxAvwOnly) break;
                 string art = artM.Value;
 
                 var codeM = RxAvWikiCode.Match(art);
@@ -711,8 +722,8 @@ namespace JableTop20Tracker
                     ActressJpName = queryName,
                     Code = code,
                     Title = title,
-                    StatusTag = "新作",
-                    ReleaseDate = "最新收录",
+                    StatusTag = "收录",
+                    ReleaseDate = "-",
                     Source = "AVWiki",
                     DetailUrl = detail,
                     CoverUrl = cover,
@@ -822,9 +833,31 @@ namespace JableTop20Tracker
             }
 
             return byCode.Values
-                .OrderByDescending(x => GetReleaseDateSortKey(x.ReleaseDate))
+                .OrderBy(x => IsLikelyCompilation(x) ? 1 : 0)
+                .ThenByDescending(x => GetReleaseDateSortKey(x.ReleaseDate))
                 .Take(cfg.maxPerActress)
                 .ToList();
+        }
+
+        static bool IsLikelyCompilation(VideoItem it)
+        {
+            if (it == null) return false;
+            string code = (it.Code ?? "").Trim().ToUpperInvariant();
+            if (code.StartsWith("OFJE-", StringComparison.Ordinal)
+                || code.StartsWith("MIZD-", StringComparison.Ordinal)
+                || code.StartsWith("PPBD-", StringComparison.Ordinal)
+                || code.StartsWith("KIBD-", StringComparison.Ordinal)
+                || code.StartsWith("IDBD-", StringComparison.Ordinal)
+                || code.StartsWith("ONED-", StringComparison.Ordinal)
+                || code.StartsWith("PBD-", StringComparison.Ordinal)
+                || code.StartsWith("BBTU-", StringComparison.Ordinal))
+                return true;
+            string t = it.Title ?? "";
+            return RxCompilation.IsMatch(t)
+                || t.IndexOf("100本番", StringComparison.Ordinal) >= 0
+                || t.IndexOf("150発", StringComparison.Ordinal) >= 0
+                || t.IndexOf("8時間", StringComparison.Ordinal) >= 0
+                || t.IndexOf("12時間", StringComparison.Ordinal) >= 0;
         }
 
         public static List<VideoItem> FetchAll(

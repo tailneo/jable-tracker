@@ -44,6 +44,8 @@ public class Models {
         public String jableTitle;
         public String jableSnippet;
         public boolean jableHasChineseSub;
+        public String jablePublishedText;
+        public int jableAgeDays = -1;
 
         // Localized Simplified Chinese fields
         public String translatedTitle;
@@ -114,6 +116,14 @@ public class Models {
             return getDisplaySummary();
         }
 
+        public String getDisplayJablePublished() {
+            if (jablePublishedText != null && !jablePublishedText.trim().isEmpty()) {
+                return jablePublishedText.trim();
+            }
+            if (jableVerified) return "已收录";
+            return "-";
+        }
+
         public VideoItem copy() {
             VideoItem c = new VideoItem();
             c.actressRank = this.actressRank;
@@ -135,6 +145,8 @@ public class Models {
             c.jableTitle = this.jableTitle;
             c.jableSnippet = this.jableSnippet;
             c.jableHasChineseSub = this.jableHasChineseSub;
+            c.jablePublishedText = this.jablePublishedText;
+            c.jableAgeDays = this.jableAgeDays;
             c.translatedTitle = this.translatedTitle;
             c.translatedSummary = this.translatedSummary;
             c.studio = this.studio;
@@ -154,6 +166,7 @@ public class Models {
         public boolean onlyChineseSub = false;
         public boolean onlyFavorites = false;
         public String sortMode = "default"; // "default", "date_desc", "rank", "sub_first"
+        public int maxAgeDays = 360; // 0 = all, 90 = 3m, 185 = 6m, 360 = <1y (default)
         public boolean autoTranslateChinese = true;
         public boolean dailyScheduleEnabled = false;
         public int maxPerActress = 8;

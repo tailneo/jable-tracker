@@ -132,7 +132,9 @@ namespace JableTop20Tracker
                     logs.Add("引擎诊断：\n" + verifyStats.DiagnosticSummary);
 
                 var candidates = newOnly
-                    .Where(x => (!cfg.onlyJableMatched || x.JableMatched) && (!cfg.onlyChineseSub || x.HasChineseSub))
+                    .Where(x => (!cfg.onlyJableMatched || x.JableMatched)
+                        && (!cfg.onlyChineseSub || x.HasChineseSub)
+                        && JableMatcher.IsWithinMaxAge(x, cfg.maxAgeDays))
                     .ToList();
 
                 if (candidates.Count > 0 && cfg.translateToZh)

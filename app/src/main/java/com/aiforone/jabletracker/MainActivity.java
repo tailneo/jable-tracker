@@ -95,7 +95,7 @@ public class MainActivity extends AppCompatActivity {
     private View rootContainer;
     private TabLayout tabModules;
     private TextInputEditText etFilter;
-    private Chip chipOnlyJable, chipOnlyNew, chipOnlySub, chipOnlyFav, chipUpcoming, chipSort, chipRefresh, chipPush;
+    private Chip chipOnlyJable, chipOnlyNew, chipOnlySub, chipOnlyFav, chipUpcoming, chipMaxAge, chipSort, chipRefresh, chipPush;
     private ProgressBar progressBar;
     private TextView tvStatus;
     private SwipeRefreshLayout swipeRefresh;
@@ -249,6 +249,7 @@ public class MainActivity extends AppCompatActivity {
         chipOnlySub = findViewById(R.id.chipOnlySub);
         chipOnlyFav = findViewById(R.id.chipOnlyFav);
         chipUpcoming = findViewById(R.id.chipUpcoming);
+        chipMaxAge = findViewById(R.id.chipMaxAge);
         chipSort = findViewById(R.id.chipSort);
         chipRefresh = findViewById(R.id.chipRefresh);
         chipPush = findViewById(R.id.chipPush);
@@ -266,6 +267,7 @@ public class MainActivity extends AppCompatActivity {
         chipOnlySub.setChecked(config.onlyChineseSub);
         chipOnlyFav.setChecked(config.onlyFavorites);
         chipUpcoming.setChecked(config.includeUpcoming);
+        updateMaxAgeChipLabel();
         updateSortChipLabel();
 
         chipOnlyJable.setOnCheckedChangeListener((b, c) -> {
@@ -297,6 +299,7 @@ public class MainActivity extends AppCompatActivity {
                 startScan();
             }
         });
+        chipMaxAge.setOnClickListener(v -> showMaxAgeDialog());
         chipSort.setOnClickListener(v -> showSortModeDialog());
         chipRefresh.setOnClickListener(v -> startScan());
         chipPush.setOnClickListener(v -> showPushAndScheduleDialog());
@@ -596,6 +599,9 @@ public class MainActivity extends AppCompatActivity {
         chipOnlySub.setChecked(false);
         chipOnlyFav.setChecked(false);
         chipUpcoming.setChecked(true);
+        config.maxAgeDays = 0;
+        WatchlistStore.saveConfig(this, config);
+        updateMaxAgeChipLabel();
         refreshFilteredList();
     }
 
@@ -712,6 +718,7 @@ public class MainActivity extends AppCompatActivity {
         boolean onlySub = chipOnlySub.isChecked();
         boolean onlyFav = chipOnlyFav.isChecked();
         boolean includeUpcoming = chipUpcoming.isChecked();
+        int maxAgeDays = config != null ? config.maxAgeDays : 360;
 
         List<Models.VideoItem> filtered = new ArrayList<>();
         for (Models.VideoItem it : allItems) {
@@ -721,6 +728,7 @@ public class MainActivity extends AppCompatActivity {
             if (onlySub && !it.jableHasChineseSub) continue;
             if (onlyFav && !it.isFavorite) continue;
             if (!includeUpcoming && isUpcomingTag(it.statusTag)) continue;
+            if (!JableIndexVerifier.isWithinMaxAge(it, maxAgeDays)) continue;
             if (!kw.isEmpty()) {
                 boolean match = containsIgnoreCase(it.actressName, kw)
                         || containsIgnoreCase(it.actressJpName, kw)
@@ -764,45 +772,62 @@ public class MainActivity extends AppCompatActivity {
         String mode = sortMode != null ? sortMode : "default";
         Collections.sort(list, (a, b) -> {
             if ("date_desc".equals(mode)) {
-                int cmp = normalizeDateForSort(b.releaseDate).compareTo(normalizeDateForSort(a.releaseDate));
+                int cmp = Long.compare(JableIndexVerifier.getJableRecencySortKey(b), JableIndexVerifier.getJableRecencySortKey(a));
                 if (cmp != 0) return cmp;
                 return Integer.compare(a.actressRank, b.actressRank);
             } else if ("rank".equals(mode)) {
                 if (a.actressRank != b.actressRank) return Integer.compare(a.actressRank, b.actressRank);
-                return normalizeDateForSort(b.releaseDate).compareTo(normalizeDateForSort(a.releaseDate));
+                return Long.compare(JableIndexVerifier.getJableRecencySortKey(b), JableIndexVerifier.getJableRecencySortKey(a));
             } else if ("sub_first".equals(mode)) {
                 if (a.jableHasChineseSub != b.jableHasChineseSub) return a.jableHasChineseSub ? -1 : 1;
                 if (a.jableVerified != b.jableVerified) return a.jableVerified ? -1 : 1;
                 if (a.isNew != b.isNew) return a.isNew ? -1 : 1;
-                return normalizeDateForSort(b.releaseDate).compareTo(normalizeDateForSort(a.releaseDate));
+                return Long.compare(JableIndexVerifier.getJableRecencySortKey(b), JableIndexVerifier.getJableRecencySortKey(a));
             } else {
-                // default: Jable verified -> New -> Actress rank -> Release date desc
                 if (a.jableVerified != b.jableVerified) return a.jableVerified ? -1 : 1;
                 if (a.isNew != b.isNew) return a.isNew ? -1 : 1;
                 if (a.actressRank != b.actressRank) return Integer.compare(a.actressRank, b.actressRank);
-                return normalizeDateForSort(b.releaseDate).compareTo(normalizeDateForSort(a.releaseDate));
+                return Long.compare(JableIndexVerifier.getJableRecencySortKey(b), JableIndexVerifier.getJableRecencySortKey(a));
             }
         });
     }
 
-    private static String normalizeDateForSort(String d) {
-        if (d == null) return "";
-        String t = d.trim();
-        if (t.matches("^\\d{4}/\\d{2}/\\d{2}$")) return t;
-        if (t.contains("最新")) return "9999/99/99";
-        return "";
+    private void updateMaxAgeChipLabel() {
+        int d = config != null ? config.maxAgeDays : 360;
+        if (d <= 0) chipMaxAge.setText("时间：全部");
+        else if (d <= 95) chipMaxAge.setText("时间：近3个月");
+        else if (d <= 200) chipMaxAge.setText("时间：近半年");
+        else chipMaxAge.setText("时间：1年内");
+    }
+
+    private void showMaxAgeDialog() {
+        String[] labels = {"1年内（自动过滤1年前旧片）", "近半年（185天内）", "近3个月（90天内）", "全部时间（不限制）"};
+        int[] values = {360, 185, 90, 0};
+        int cur = config != null ? config.maxAgeDays : 360;
+        int checked = cur <= 0 ? 3 : (cur <= 95 ? 2 : (cur <= 200 ? 1 : 0));
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("选择影片发布时间范围")
+                .setSingleChoiceItems(labels, checked, (d, which) -> {
+                    config.maxAgeDays = values[which];
+                    WatchlistStore.saveConfig(this, config);
+                    updateMaxAgeChipLabel();
+                    refreshFilteredList();
+                    d.dismiss();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private void updateSortChipLabel() {
         String mode = config != null && config.sortMode != null ? config.sortMode : "default";
-        if ("date_desc".equals(mode)) chipSort.setText("排序：发售最新");
+        if ("date_desc".equals(mode)) chipSort.setText("排序：Jable最新");
         else if ("rank".equals(mode)) chipSort.setText("排序：女优排名");
         else if ("sub_first".equals(mode)) chipSort.setText("排序：中字优先");
         else chipSort.setText("排序：默认推荐");
     }
 
     private void showSortModeDialog() {
-        String[] labels = {"默认推荐（已收录/未看优先）", "发售日期最新优先", "按关注女优排名", "中文字幕优先"};
+        String[] labels = {"默认推荐（已收录/未看优先）", "Jable 发布最新优先", "按关注女优排名", "中文字幕优先"};
         String[] values = {"default", "date_desc", "rank", "sub_first"};
         int checked = 0;
         for (int i = 0; i < values.length; i++) {
@@ -967,7 +992,7 @@ public class MainActivity extends AppCompatActivity {
                     ? (("重点新人".equals(item.source) ? "重点新秀 · " : "新人 · ") + (item.actressName != null ? item.actressName : ""))
                     : ("#" + item.actressRank + " " + (item.actressName != null ? item.actressName : ""));
             tvActress.setText(actText);
-            tvMeta.setText("发售：" + (item.releaseDate != null ? item.releaseDate : "-")
+            tvMeta.setText("Jable发布：" + item.getDisplayJablePublished()
                     + " · 来源：" + (item.source != null ? item.source : "-"));
 
             StringBuilder sd = new StringBuilder();
@@ -1380,16 +1405,19 @@ public class MainActivity extends AppCompatActivity {
 
     private void pushNow() {
         boolean onlyJable = chipOnlyJable.isChecked();
+        int maxAgeDays = config != null ? config.maxAgeDays : 360;
         List<Models.VideoItem> toSend = new ArrayList<>();
         for (Models.VideoItem it : allItems) {
             if (it == null) continue;
             if (onlyJable && !it.jableVerified) continue;
+            if (!JableIndexVerifier.isWithinMaxAge(it, maxAgeDays)) continue;
             if (it.isNew) toSend.add(it);
         }
         if (toSend.isEmpty()) {
             for (Models.VideoItem it : allItems) {
                 if (it == null) continue;
                 if (onlyJable && !it.jableVerified) continue;
+                if (!JableIndexVerifier.isWithinMaxAge(it, maxAgeDays)) continue;
                 toSend.add(it);
                 if (toSend.size() >= 5) break;
             }

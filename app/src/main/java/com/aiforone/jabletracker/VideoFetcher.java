@@ -410,13 +410,39 @@ public class VideoFetcher {
             }
         }
 
+        List<Models.VideoItem> candidates = new ArrayList<>(byCode.values());
+        Collections.sort(candidates, (a, b) -> {
+            int ca = isLikelyCompilation(a) ? 1 : 0;
+            int cb = isLikelyCompilation(b) ? 1 : 0;
+            if (ca != cb) return Integer.compare(ca, cb);
+            return compareReleaseDateDesc(a.releaseDate, b.releaseDate);
+        });
         List<Models.VideoItem> res = new ArrayList<>();
         int count = 0;
-        for (Models.VideoItem it : byCode.values()) {
+        for (Models.VideoItem it : candidates) {
             res.add(it);
             if (++count >= cfg.maxPerActress) break;
         }
         return res;
+    }
+
+    private static boolean isLikelyCompilation(Models.VideoItem it) {
+        if (it == null) return false;
+        String code = it.getSafeCode();
+        if (code.startsWith("OFJE-") || code.startsWith("MIZD-") || code.startsWith("PPBD-")
+                || code.startsWith("KIBD-") || code.startsWith("IDBD-") || code.startsWith("ONED-")
+                || code.startsWith("PBD-") || code.startsWith("BBTU-")) {
+            return true;
+        }
+        String t = it.title != null ? it.title : "";
+        return RX_COMPILATION.matcher(t).find()
+                || t.contains("100本番") || t.contains("150発") || t.contains("8時間") || t.contains("12時間");
+    }
+
+    private static int compareReleaseDateDesc(String da, String db) {
+        String a = (da != null && da.matches("^\\d{4}/\\d{2}/\\d{2}$")) ? da : ("最新发售".equals(da) ? "9999/01/01" : "");
+        String b = (db != null && db.matches("^\\d{4}/\\d{2}/\\d{2}$")) ? db : ("最新发售".equals(db) ? "9999/01/01" : "");
+        return b.compareTo(a);
     }
 
     private static void parseAvWikiSearchHtml(
@@ -430,9 +456,10 @@ public class VideoFetcher {
             Map<String, Models.VideoItem> byCode
     ) {
         if (avwHtml == null || avwHtml.isEmpty()) return;
+        int maxAvwOnly = Math.min(4, Math.max(2, cfg.maxPerActress));
         int added = 0;
         Matcher artM = RX_AVW_ARTICLE.matcher(avwHtml);
-        while (artM.find() && added < cfg.maxPerActress) {
+        while (artM.find() && added < maxAvwOnly) {
             String art = artM.group();
             Matcher codeM = RX_AVW_CODE.matcher(art);
             if (!codeM.find()) continue;
@@ -479,8 +506,8 @@ public class VideoFetcher {
             item.code = code;
             item.title = title;
             item.summary = excerpt;
-            item.statusTag = "新作";
-            item.releaseDate = "最新收录";
+            item.statusTag = "收录";
+            item.releaseDate = "-";
             item.source = "AVWiki";
             item.detailUrl = detail;
             item.coverUrl = cover;
@@ -534,6 +561,19 @@ public class VideoFetcher {
             String relDate = "";
             Matcher rdM = RX_RELEASE_DATE.matcher(li);
             if (rdM.find()) relDate = rdM.group(1);
+
+            // Skip DMM catalog items with explicit release date older than 1 year (365 days)
+            if (!relDate.isEmpty()) {
+                try {
+                    SimpleDateFormat sdf = new SimpleDateFormat("yyyy/MM/dd", Locale.US);
+                    sdf.setLenient(false);
+                    Date d = sdf.parse(relDate);
+                    if (d != null && (System.currentTimeMillis() - d.getTime()) > 365L * 24 * 60 * 60 * 1000L) {
+                        continue;
+                    }
+                } catch (Exception ignored) {
+                }
+            }
 
             String cover = "";
             Matcher imgM = RX_IMG_SRC.matcher(li);

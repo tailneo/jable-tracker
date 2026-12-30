@@ -147,7 +147,9 @@ namespace JableTop20Tracker
                 btnSendNow.Click += async (s, e) =>
                 {
                     applyInputs();
-                    var pool = onlyJable ? allItems.Where(x => x.JableMatched).ToList() : allItems.ToList();
+                    var pool = (onlyJable ? allItems.Where(x => x.JableMatched) : allItems)
+                        .Where(x => JableMatcher.IsWithinMaxAge(x, config.maxAgeDays))
+                        .ToList();
                     var toSend = pool.Where(x => x.IsNew).ToList();
                     if (toSend.Count == 0) toSend = pool.Take(5).ToList();
                     if (toSend.Count == 0)

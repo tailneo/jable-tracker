@@ -17,10 +17,10 @@ namespace JableTop20Tracker
         Button btnTabTop20, btnTabRookies;
         Button btnDetailPlay, btnDetailFav, btnDetailSeen, btnAddRookie, btnToggleLang, btnDetailCopyCode;
         CheckBox chkOnlyNew, chkOnlyJable, chkOnlySub, chkOnlyFav, chkUpcoming;
-        ComboBox cboSort;
+        ComboBox cboSort, cboMaxAge;
         TextBox txtFilter, txtDetailIntro;
         ProgressBar progressBar;
-        Label lblStatus, lblDetailHeader, lblDetailMeta, lblCoverHint, lblSearch, lblSort;
+        Label lblStatus, lblDetailHeader, lblDetailMeta, lblCoverHint, lblSearch, lblSort, lblMaxAge;
         PictureBox picDetailCover;
         Panel detailPanel, coverFrame, detailInfoHeader, bottomPanel;
         FlowLayoutPanel topPanel, modulePanel, filterPanel, detailActionBar;
@@ -397,11 +397,11 @@ namespace JableTop20Tracker
             cboSort = new ComboBox
             {
                 DropDownStyle = ComboBoxStyle.DropDownList,
-                Width = UiScale.S(82),
+                Width = UiScale.S(84),
                 Font = fontCompact,
                 Margin = UiScale.P(0, 1, 6, 1)
             };
-            cboSort.Items.AddRange(new object[] { "默认推荐", "发售最新", "女优排名", "中字优先" });
+            cboSort.Items.AddRange(new object[] { "默认推荐", "Jable最新", "女优排名", "中字优先" });
             cboSort.SelectedIndex = config.sortMode == "date" ? 1 : config.sortMode == "rank" ? 2 : config.sortMode == "sub" ? 3 : 0;
             cboSort.SelectedIndexChanged += (s, e) =>
             {
@@ -410,13 +410,30 @@ namespace JableTop20Tracker
                 RefreshGrid();
             };
 
+            lblMaxAge = new Label { Text = "时间:", AutoSize = true, Font = fontCompact, Margin = UiScale.P(0, 4, 2, 2) };
+            cboMaxAge = new ComboBox
+            {
+                DropDownStyle = ComboBoxStyle.DropDownList,
+                Width = UiScale.S(68),
+                Font = fontCompact,
+                Margin = UiScale.P(0, 1, 6, 1)
+            };
+            cboMaxAge.Items.AddRange(new object[] { "1年内", "近半年", "近3个月", "全部" });
+            cboMaxAge.SelectedIndex = config.maxAgeDays == 0 ? 3 : (config.maxAgeDays <= 95 ? 2 : (config.maxAgeDays <= 200 ? 1 : 0));
+            cboMaxAge.SelectedIndexChanged += (s, e) =>
+            {
+                config.maxAgeDays = cboMaxAge.SelectedIndex == 3 ? 0 : (cboMaxAge.SelectedIndex == 2 ? 90 : (cboMaxAge.SelectedIndex == 1 ? 185 : 360));
+                Storage.SaveConfig(config);
+                RefreshGrid();
+            };
+
             lblSearch = new Label { Text = "筛选:", AutoSize = true, Font = fontCompact, Margin = UiScale.P(0, 4, 2, 2) };
-            txtFilter = new TextBox { Width = UiScale.S(115), Font = fontCompact, Margin = UiScale.P(0, 1, 0, 1) };
+            txtFilter = new TextBox { Width = UiScale.S(105), Font = fontCompact, Margin = UiScale.P(0, 1, 0, 1) };
             txtFilter.TextChanged += (s, e) => RefreshGrid();
 
             filterPanel.Controls.AddRange(new Control[]
             {
-                chkOnlyNew, chkOnlyJable, chkOnlySub, chkOnlyFav, chkUpcoming, lblSort, cboSort, lblSearch, txtFilter
+                chkOnlyNew, chkOnlyJable, chkOnlySub, chkOnlyFav, chkUpcoming, lblMaxAge, cboMaxAge, lblSort, cboSort, lblSearch, txtFilter
             });
 
             grid = new DataGridView
@@ -462,10 +479,10 @@ namespace JableTop20Tracker
             };
             grid.EnableHeadersVisualStyles = false;
 
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 23 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 32 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 26 });
-            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "ReleaseDate", HeaderText = "发售", FillWeight = 19 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "NewTag", HeaderText = "状态", FillWeight = 22 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Actress", HeaderText = "女优", FillWeight = 30 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "Code", HeaderText = "番号", FillWeight = 25 });
+            grid.Columns.Add(new DataGridViewTextBoxColumn { Name = "JableDate", HeaderText = "Jable发布", FillWeight = 23 });
 
             grid.CellDoubleClick += (s, e) =>
             {
@@ -795,6 +812,7 @@ namespace JableTop20Tracker
             if (lblStatus != null) lblStatus.ForeColor = AppTheme.TextMuted;
             if (lblSearch != null) lblSearch.ForeColor = AppTheme.TextBody;
             if (lblSort != null) lblSort.ForeColor = AppTheme.TextBody;
+            if (lblMaxAge != null) lblMaxAge.ForeColor = AppTheme.TextBody;
             if (chkOnlyNew != null) chkOnlyNew.ForeColor = AppTheme.TextBody;
             if (chkOnlyJable != null) chkOnlyJable.ForeColor = AppTheme.CodeAccentFg;
             if (chkOnlySub != null) chkOnlySub.ForeColor = AppTheme.BadgeSubFg;
@@ -809,6 +827,11 @@ namespace JableTop20Tracker
             {
                 cboSort.BackColor = AppTheme.InputBg;
                 cboSort.ForeColor = AppTheme.TextPrimary;
+            }
+            if (cboMaxAge != null)
+            {
+                cboMaxAge.BackColor = AppTheme.InputBg;
+                cboMaxAge.ForeColor = AppTheme.TextPrimary;
             }
             if (txtDetailIntro != null)
             {
@@ -1106,7 +1129,7 @@ namespace JableTop20Tracker
                 {
                     "[" + it.Code + "]",
                     "#" + it.ActressRank + " " + it.ActressName,
-                    it.ReleaseDate,
+                    "Jable发布：" + it.DisplayJablePublished,
                     matchLabel
                 };
                 if (it.IsFavorite) metaItems.Add("★已收藏");
@@ -1686,8 +1709,10 @@ namespace JableTop20Tracker
                 progressBar.Value = cts.IsCancellationRequested ? progressBar.Value : 100;
                 RefreshGrid();
 
-                var visibleNew = allItems.Where(x => x.IsNew && (!chkOnlyJable.Checked || x.JableMatched)).ToList();
-                var reportSource = chkOnlyJable.Checked ? allItems.Where(x => x.JableMatched).ToList() : allItems;
+                var visibleNew = allItems.Where(x => x.IsNew && (!chkOnlyJable.Checked || x.JableMatched) && JableMatcher.IsWithinMaxAge(x, config.maxAgeDays)).ToList();
+                var reportSource = (chkOnlyJable.Checked ? allItems.Where(x => x.JableMatched) : allItems)
+                    .Where(x => JableMatcher.IsWithinMaxAge(x, config.maxAgeDays))
+                    .ToList();
                 if (reportSource.Count > 0)
                 {
                     var reportItems = visibleNew.Count > 0 ? visibleNew : reportSource;
@@ -1749,7 +1774,7 @@ namespace JableTop20Tracker
             if (mode == "date")
             {
                 return source
-                    .OrderByDescending(x => Fetcher.GetReleaseDateSortKey(x.ReleaseDate))
+                    .OrderByDescending(x => JableMatcher.GetJableRecencySortKey(x))
                     .ThenByDescending(x => x.IsNew)
                     .ThenBy(x => x.ActressRank)
                     .ToList();
@@ -1758,7 +1783,7 @@ namespace JableTop20Tracker
             {
                 return source
                     .OrderBy(x => x.ActressRank)
-                    .ThenByDescending(x => Fetcher.GetReleaseDateSortKey(x.ReleaseDate))
+                    .ThenByDescending(x => JableMatcher.GetJableRecencySortKey(x))
                     .ToList();
             }
             if (mode == "sub")
@@ -1766,7 +1791,7 @@ namespace JableTop20Tracker
                 return source
                     .OrderByDescending(x => x.HasChineseSub)
                     .ThenByDescending(x => x.IsNew)
-                    .ThenByDescending(x => Fetcher.GetReleaseDateSortKey(x.ReleaseDate))
+                    .ThenByDescending(x => JableMatcher.GetJableRecencySortKey(x))
                     .ThenBy(x => x.ActressRank)
                     .ToList();
             }
@@ -1774,7 +1799,7 @@ namespace JableTop20Tracker
                 .OrderByDescending(x => x.IsFavorite)
                 .ThenByDescending(x => x.IsNew)
                 .ThenBy(x => x.ActressRank)
-                .ThenByDescending(x => Fetcher.GetReleaseDateSortKey(x.ReleaseDate))
+                .ThenByDescending(x => JableMatcher.GetJableRecencySortKey(x))
                 .ToList();
         }
 
@@ -1795,12 +1820,14 @@ namespace JableTop20Tracker
             grid.Rows.Clear();
 
             string kw = (txtFilter.Text ?? "").Trim();
+            int maxAge = config != null ? config.maxAgeDays : 360;
             var filteredSeq = allItems.Where(it =>
             {
                 if (chkOnlyNew.Checked && !it.IsNew) return false;
                 if (chkOnlyJable.Checked && !it.JableMatched) return false;
                 if (chkOnlySub.Checked && !it.HasChineseSub) return false;
                 if (chkOnlyFav.Checked && !it.IsFavorite) return false;
+                if (!JableMatcher.IsWithinMaxAge(it, maxAge)) return false;
                 if (kw.Length > 0)
                 {
                     return (it.ActressName ?? "").IndexOf(kw, StringComparison.OrdinalIgnoreCase) >= 0
@@ -1824,11 +1851,11 @@ namespace JableTop20Tracker
                 else
                     tag = favPrefix + (it.IsNew ? "新" : "旧") + (it.JableMatchState == "error" ? "待核" : "无");
 
-                string shortDate = it.ReleaseDate ?? "";
-                if (shortDate.Length == 10 && shortDate[4] == '/' && shortDate[7] == '/')
-                    shortDate = shortDate.Substring(2);
+                string pubDate = it.DisplayJablePublished ?? "-";
+                if (pubDate.Length == 10 && pubDate[4] == '/' && pubDate[7] == '/')
+                    pubDate = pubDate.Substring(2);
 
-                int idx = grid.Rows.Add(tag, it.ActressName, it.Code, shortDate);
+                int idx = grid.Rows.Add(tag, it.ActressName, it.Code, pubDate);
                 var row = grid.Rows[idx];
                 row.Height = UiScale.S(32);
                 row.Tag = it;

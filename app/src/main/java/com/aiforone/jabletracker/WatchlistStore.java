@@ -341,6 +341,7 @@ public class WatchlistStore {
             cfg.onlyChineseSub = sp.getBoolean("onlyChineseSub", false);
             cfg.onlyFavorites = sp.getBoolean("onlyFavorites", false);
             cfg.sortMode = sp.getString("sortMode", "default");
+            cfg.maxAgeDays = sp.getInt("maxAgeDays", 360);
             cfg.autoTranslateChinese = sp.getBoolean("autoTranslateChinese", true);
             cfg.dailyScheduleEnabled = sp.getBoolean("dailyScheduleEnabled", false);
             cfg.maxPerActress = sp.getInt("maxPerActress", 8);
@@ -369,6 +370,7 @@ public class WatchlistStore {
                     .putBoolean("onlyChineseSub", cfg.onlyChineseSub)
                     .putBoolean("onlyFavorites", cfg.onlyFavorites)
                     .putString("sortMode", cfg.sortMode != null ? cfg.sortMode : "default")
+                    .putInt("maxAgeDays", cfg.maxAgeDays)
                     .putBoolean("autoTranslateChinese", cfg.autoTranslateChinese)
                     .putBoolean("dailyScheduleEnabled", cfg.dailyScheduleEnabled)
                     .putInt("maxPerActress", cfg.maxPerActress)

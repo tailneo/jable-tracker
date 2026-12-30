@@ -52,6 +52,7 @@ namespace JableTop20Tracker
         // UI & Sort preferences
         public string sortMode { get; set; } // "default", "date", "rank", "sub"
         public string themeMode { get; set; } // "system", "light", "dark"
+        public int maxAgeDays { get; set; }   // 0 = all, 90 = 3m, 185 = 6m, 360 = <1y (default)
         public int windowX { get; set; }
         public int windowY { get; set; }
         public int windowW { get; set; }
@@ -82,6 +83,7 @@ namespace JableTop20Tracker
 
             sortMode = "default";
             themeMode = "system";
+            maxAgeDays = 360;
             windowX = -1;
             windowY = -1;
             windowW = 0;
@@ -114,8 +116,26 @@ namespace JableTop20Tracker
         public bool JableMatched { get; set; }
         public string JableMatchState { get; set; } // "pending", "matched", "not_found", "error"
         public bool HasChineseSub { get; set; }
+        public string JablePublishedText { get; set; } // e.g. "3天前", "2周前", "1个月前", "2026/11/14"
+        public int JableAgeDays { get; set; }          // -1 = unknown
         public bool IsNew { get; set; }
         public bool IsFavorite { get; set; }
+
+        public VideoItem()
+        {
+            JableAgeDays = -1;
+        }
+
+        public string DisplayJablePublished
+        {
+            get
+            {
+                if (!string.IsNullOrWhiteSpace(JablePublishedText)) return JablePublishedText;
+                if (JableMatched) return "已收录";
+                if (JableMatchState == "pending") return "核验中";
+                return "-";
+            }
+        }
 
         public string JableUrl
         {
@@ -156,6 +176,8 @@ namespace JableTop20Tracker
         public bool hasChineseSub { get; set; }
         public string jableTitle { get; set; }
         public string jableSnippet { get; set; }
+        public string jablePublishedText { get; set; }
+        public string jablePublishedUtc { get; set; }
         public string introJp { get; set; }
         public string studio { get; set; }
         public string duration { get; set; }

@@ -67,8 +67,7 @@ public class WeChatPusher {
 
             entry.append("- **").append(actressLabel).append("** | `")
                     .append(it.getSafeCode()).append("`").append(subTag)
-                    .append(" (").append(safe(it.statusTag))
-                    .append(" ").append(safe(it.releaseDate)).append(")\n");
+                    .append(" (Jable发布: ").append(safe(it.getDisplayJablePublished())).append(")\n");
             entry.append("  ").append(it.getDisplayTitle()).append("\n");
             String summary = it.getDisplaySummary();
             if (!summary.isEmpty()) {

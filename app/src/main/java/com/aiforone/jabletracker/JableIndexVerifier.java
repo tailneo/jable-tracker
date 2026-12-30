@@ -62,6 +62,7 @@ public class JableIndexVerifier {
         public String jablePublishedText = "";
         public long jablePublishedMs = 0L;
         public boolean listingDateChecked = false;
+        public int listingDateVer = 0;
         public long checkedAtMs;
     }
 
@@ -527,6 +528,7 @@ public class JableIndexVerifier {
                         rec.jablePublishedText = o.optString("jablePublishedText", "");
                         rec.jablePublishedMs = o.optLong("jablePublishedMs", 0L);
                         rec.listingDateChecked = o.optBoolean("listingDateChecked", false);
+                        rec.listingDateVer = o.optInt("listingDateVer", 0);
                         rec.checkedAtMs = o.optLong("checkedAtMs", 0L);
                         CACHE.put(code.toUpperCase(Locale.US), rec);
                     }
@@ -571,6 +573,7 @@ public class JableIndexVerifier {
                     o.put("jablePublishedText", r.jablePublishedText != null ? r.jablePublishedText : "");
                     o.put("jablePublishedMs", r.jablePublishedMs);
                     o.put("listingDateChecked", r.listingDateChecked);
+                    o.put("listingDateVer", r.listingDateVer);
                     o.put("checkedAtMs", r.checkedAtMs);
                     root.put(e.getKey(), o);
                 }
@@ -780,6 +783,51 @@ public class JableIndexVerifier {
         lastDiagnosticReport = diag.buildReport();
     }
 
+    private static final Pattern RX_AVWIKI_STREAM_DATE = Pattern.compile(
+            "配信(?:開始)?日[：:\\s]*(?:</[^>]+>\\s*<[^>]+>\\s*)?(\\d{4})[-/年](\\d{1,2})[-/月](\\d{1,2})",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static PublishInfo fetchAvWikiListingDate(String codeUpper) {
+        if (codeUpper == null || codeUpper.trim().isEmpty()) return null;
+        try {
+            String slug = URLEncoder.encode(codeUpper.trim().toLowerCase(Locale.US), StandardCharsets.UTF_8.name());
+            Request req = new Request.Builder()
+                    .url("https://av-wiki.net/" + slug + "/")
+                    .header("User-Agent", UA)
+                    .build();
+            try (Response resp = HTTP.newCall(req).execute()) {
+                if (!resp.isSuccessful() || resp.body() == null) return null;
+                String html = resp.body().string();
+                Matcher m = RX_AVWIKI_STREAM_DATE.matcher(html);
+                if (m.find()) {
+                    Date dt = tryBuildYmd(m.group(1), m.group(2), m.group(3));
+                    if (dt != null) {
+                        // Jable converts FANZA 配信開始日 (00:00 JST) to UTC (-1 calendar day) when showing 上市於
+                        Date jableDt = new Date(dt.getTime() - 24L * 60 * 60 * 1000L);
+                        return buildDatePublishInfo(jableDt, System.currentTimeMillis(), 3);
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return null;
+    }
+
+    private static EngineQueryResult queryListingEngines(String query, Models.PushConfig cfg, DiagnosticSession diag) {
+        EngineQueryResult qRes = null;
+        if (hasConfiguredApi(cfg)) {
+            qRes = queryConfiguredApi(query, cfg, diag);
+        }
+        if (qRes == null || !qRes.cleanSuccess) {
+            qRes = queryYahooJapan(query, diag);
+        }
+        if (qRes == null || !qRes.cleanSuccess) {
+            qRes = queryBingGlobal(query, diag);
+        }
+        return qRes;
+    }
+
     private static boolean backfillListingDates(
             List<Models.VideoItem> items,
             Models.PushConfig cfg,
@@ -793,7 +841,7 @@ public class JableIndexVerifier {
             if (isExactCalendarDate(it.jablePublishedText)) continue;
             String key = it.code.trim().toUpperCase(Locale.US);
             IndexRecord rec = CACHE.get(key);
-            if (rec != null && rec.listingDateChecked) continue;
+            if (rec != null && rec.listingDateVer >= 2) continue;
             List<Models.VideoItem> bucket = needMap.get(key);
             if (bucket == null) {
                 bucket = new ArrayList<>();
@@ -827,29 +875,34 @@ public class JableIndexVerifier {
                         qSb.append(')');
                     }
                     qSb.append(" (\"上市於\" OR \"発売された\")");
-                    String query = qSb.toString();
-
-                    EngineQueryResult qRes = null;
-                    if (hasConfiguredApi(cfg)) {
-                        qRes = queryConfiguredApi(query, cfg, diag);
-                    }
-                    if (qRes == null || !qRes.cleanSuccess) {
-                        qRes = queryYahooJapan(query, diag);
-                    }
-                    if (qRes == null || !qRes.cleanSuccess) {
-                        qRes = queryBingGlobal(query, diag);
-                    }
-                    if (qRes == null || !qRes.cleanSuccess) return;
+                    EngineQueryResult qRes = queryListingEngines(qSb.toString(), cfg, diag);
+                    boolean batchOk = qRes != null && qRes.cleanSuccess;
 
                     long now = System.currentTimeMillis();
                     for (String code : batchCodes) {
-                        PublishInfo exact = findExactListingDateInHits(qRes.hits, code, now);
+                        PublishInfo exact = batchOk ? findExactListingDateInHits(qRes.hits, code, now) : null;
+
+                        // Layer 2b: Single-code Jable 上市於 fallback when multi-code OR batch crowded out this code!
+                        boolean itemOk = batchOk;
+                        if (exact == null && batchCodes.size() > 1) {
+                            String sq = "site:jable.tv \"" + code + "\" (\"上市於\" OR \"発売された\")";
+                            EngineQueryResult sRes = queryListingEngines(sq, cfg, diag);
+                            itemOk = sRes != null && sRes.cleanSuccess;
+                            if (itemOk) exact = findExactListingDateInHits(sRes.hits, code, now);
+                        }
+
+                        // Layer 3: Zero-cost AV-Wiki 配信開始日 (-1d JST->UTC) fallback for truncated snippets / CN-sub pages
+                        if (exact == null) {
+                            exact = fetchAvWikiListingDate(code);
+                        }
+
                         IndexRecord rec = CACHE.get(code);
                         if (exact != null) {
                             if (rec != null) {
                                 rec.jablePublishedText = exact.displayText;
                                 rec.jablePublishedMs = exact.estimatedPublishMs;
                                 rec.listingDateChecked = true;
+                                rec.listingDateVer = 2;
                             }
                             List<Models.VideoItem> bucket = needMap.get(code);
                             if (bucket != null) {
@@ -859,8 +912,9 @@ public class JableIndexVerifier {
                                 }
                             }
                             changed.set(true);
-                        } else if (rec != null) {
+                        } else if (itemOk && rec != null) {
                             rec.listingDateChecked = true;
+                            rec.listingDateVer = 2;
                             changed.set(true);
                         }
                     }
@@ -870,7 +924,7 @@ public class JableIndexVerifier {
             });
         }
         try {
-            latch.await(90, TimeUnit.SECONDS);
+            latch.await(120, TimeUnit.SECONDS);
         } catch (InterruptedException ignored) {
         } finally {
             pool.shutdownNow();
@@ -971,6 +1025,7 @@ public class JableIndexVerifier {
                         rec.jablePublishedText = exact.displayText;
                         rec.jablePublishedMs = exact.estimatedPublishMs;
                         rec.listingDateChecked = true;
+                        rec.listingDateVer = 2;
                         upgraded = true;
                     }
                 }

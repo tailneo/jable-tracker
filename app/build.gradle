@@ -11,8 +11,8 @@ if (keystorePropertiesFile.exists()) {
     hasReleaseKeystore = ksFile.exists()
 }
 
-def defaultVersionCode = 10608
-def defaultVersionName = "1.6.8"
+def defaultVersionCode = 10609
+def defaultVersionName = "1.6.9"
 def resolvedVersionName = project.hasProperty("overrideVersionName") ? project.property("overrideVersionName").toString() : defaultVersionName
 def resolvedVersionCode = defaultVersionCode
 if (project.hasProperty("overrideVersionCode")) {

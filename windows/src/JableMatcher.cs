@@ -1608,6 +1608,7 @@ namespace JableTop20Tracker
                         entry.jablePublishedText = exactStr;
                         entry.jablePublishedUtc = DateTime.SpecifyKind(ldt.Date, DateTimeKind.Utc).ToString("o");
                         entry.listingDateChecked = true;
+                        entry.listingDateVer = 2;
                         VideoCacheStore.Set(item.Code, entry);
                         upgradedFromSnippet = true;
                     }
@@ -1697,7 +1698,11 @@ namespace JableTop20Tracker
             {
                 existing.jablePublishedText = pubTxt;
                 if (pubUtc > DateTime.MinValue) existing.jablePublishedUtc = pubUtc.ToString("o");
-                if (IsExactCalendarDate(pubTxt)) existing.listingDateChecked = true;
+                if (IsExactCalendarDate(pubTxt))
+                {
+                    existing.listingDateChecked = true;
+                    existing.listingDateVer = 2;
+                }
             }
             existing.checkedAtUtc = DateTime.UtcNow.ToString("o");
             VideoCacheStore.Set(item.Code, existing);
@@ -2081,6 +2086,10 @@ namespace JableTop20Tracker
             return stats;
         }
 
+        static readonly Regex RxAvWikiStreamDate = new Regex(
+            @"配信(?:開始)?日[：:\s]*(?:</[^>]+>\s*<[^>]+>\s*)?(\d{4})[-/年](\d{1,2})[-/月](\d{1,2})",
+            RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
         static List<VideoItem> CollectListingBackfillCandidates(List<VideoItem> items)
         {
             var res = new List<VideoItem>();
@@ -2091,10 +2100,37 @@ namespace JableTop20Tracker
                 if (it == null || !it.JableMatched || string.IsNullOrWhiteSpace(it.Code)) continue;
                 if (IsExactCalendarDate(it.JablePublishedText)) continue;
                 var cached = VideoCacheStore.Get(it.Code);
-                if (cached != null && cached.listingDateChecked) continue;
+                if (cached != null && cached.listingDateVer >= 2) continue;
                 if (seenCodes.Add(it.Code)) res.Add(it);
             }
             return res;
+        }
+
+        static bool TryFetchAvWikiListingDate(string code, CancellationToken ct, out string exactDate, out int exactAge, out DateTime exactUtc)
+        {
+            exactDate = "";
+            exactAge = -1;
+            exactUtc = DateTime.MinValue;
+            if (string.IsNullOrWhiteSpace(code)) return false;
+            try
+            {
+                string url = "https://av-wiki.net/" + Uri.EscapeDataString(code.Trim().ToLowerInvariant()) + "/";
+                string html = Fetcher.HttpGet(url, "", 6500, ct);
+                if (string.IsNullOrEmpty(html)) return false;
+                var m = RxAvWikiStreamDate.Match(html);
+                DateTime dt;
+                if (m.Success && TryBuildDate(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, out dt))
+                {
+                    // Jable converts FANZA 配信開始日 (00:00 JST) to UTC (-1 calendar day) when showing 上市於
+                    DateTime jableDt = dt.AddDays(-1);
+                    exactDate = jableDt.ToString("yyyy/MM/dd");
+                    exactAge = Math.Max(0, (int)(DateTime.UtcNow.Date - jableDt.Date).TotalDays);
+                    exactUtc = DateTime.SpecifyKind(jableDt.Date, DateTimeKind.Utc);
+                    return true;
+                }
+            }
+            catch { }
+            return false;
         }
 
         static void BackfillListingDates(
@@ -2136,16 +2172,33 @@ namespace JableTop20Tracker
                         int rawCnt;
                         string err;
                         var hits = QueryWithHealthyEngines(engines, cfg, q, ct, out ok, out rawCnt, out err, log);
-                        if (ct.IsCancellationRequested || !ok) return;
+                        if (ct.IsCancellationRequested) return;
 
                         bool anyUpdated = false;
                         foreach (var it in batch)
                         {
                             if (ct.IsCancellationRequested) break;
-                            string exactDate;
-                            int exactAge;
-                            DateTime exactUtc;
-                            bool foundExact = TryFindExactListingDateInHits(hits, it.Code, out exactDate, out exactAge, out exactUtc);
+                            string exactDate = "";
+                            int exactAge = -1;
+                            DateTime exactUtc = DateTime.MinValue;
+                            bool foundExact = ok && TryFindExactListingDateInHits(hits, it.Code, out exactDate, out exactAge, out exactUtc);
+
+                            // Layer 2b: Single-code Jable 上市於 fallback when multi-code OR batch crowded out this code!
+                            bool singleOk = ok;
+                            if (!foundExact && batch.Count > 1 && !ct.IsCancellationRequested)
+                            {
+                                bool sOk; int sRaw; string sErr;
+                                string sq = "site:jable.tv \"" + it.Code + "\" (\"上市於\" OR \"発売された\")";
+                                var sHits = QueryWithHealthyEngines(engines, cfg, sq, ct, out sOk, out sRaw, out sErr, log);
+                                singleOk = sOk;
+                                if (sOk) foundExact = TryFindExactListingDateInHits(sHits, it.Code, out exactDate, out exactAge, out exactUtc);
+                            }
+
+                            // Layer 3: Zero-cost AV-Wiki 配信開始日 (-1d JST->UTC) fallback for truncated snippets / CN-sub updated pages
+                            if (!foundExact && !ct.IsCancellationRequested)
+                            {
+                                foundExact = TryFetchAvWikiListingDate(it.Code, ct, out exactDate, out exactAge, out exactUtc);
+                            }
 
                             lock (lockObj)
                             {
@@ -2159,13 +2212,15 @@ namespace JableTop20Tracker
                                         existing.jablePublishedText = exactDate;
                                         existing.jablePublishedUtc = exactUtc.ToString("o");
                                         existing.listingDateChecked = true;
+                                        existing.listingDateVer = 2;
                                         VideoCacheStore.Set(it.Code, existing);
                                     }
                                     anyUpdated = true;
                                 }
-                                else if (existing != null)
+                                else if (singleOk && existing != null)
                                 {
                                     existing.listingDateChecked = true;
+                                    existing.listingDateVer = 2;
                                     VideoCacheStore.Set(it.Code, existing);
                                 }
 

@@ -445,18 +445,114 @@ namespace JableTop20Tracker
             return 0;
         }
 
+        // Full actress alias equivalence groups (CN + JP + renames) for matching DMM/AV-Wiki titles & actress tags
+        static readonly string[][] AliasGroups = new string[][]
+        {
+            new[] { "河北彩花", "河北彩伽" },
+            new[] { "凪ひかる", "凪光", "汐世", "有栖花あか", "有栖花绯", "有栖花緋" },
+            new[] { "楓カレン", "枫可怜", "楓可憐", "田中レモン", "田中柠檬", "田中檸檬" },
+            new[] { "本郷愛", "本乡爱", "本鄉愛", "二階堂夢", "二阶堂梦" },
+            new[] { "美谷朱音", "美谷朱里" },
+            new[] { "一宮るい", "一宮留衣", "一宫留衣", "一宫琉衣", "一宮琉衣" },
+            new[] { "新ありな", "新有菜", "橋本ありな", "桥本有菜", "橋本有菜" },
+            new[] { "山岸あや花", "山岸绮花", "山岸綺花", "山岸逢花" },
+            new[] { "鷲尾めい", "鹫尾芽衣", "筧ジュン", "笕纯" },
+            new[] { "小日向みゆう", "小日向美优", "小日向美優", "清原みゆう", "清原美优" },
+            new[] { "安齋らら", "安斋拉拉", "宇都宮しをん", "宇都宫紫苑", "RION" },
+            new[] { "miru", "坂道みる", "坂道美琉" },
+            new[] { "葵いぶき", "葵伊吹", "翼あおい", "翼葵" },
+            new[] { "児玉七海", "儿玉七海", "小倉七海", "小仓七海" },
+            new[] { "花アリス", "花爱丽丝", "乙白さやか", "乙白沙也加" },
+            new[] { "絵麗奈", "绘丽奈", "素海霖" },
+            new[] { "明里つむぎ", "明里䌷", "明里紬" },
+            new[] { "瀬戸環奈", "濑户环奈", "瀨戶環奈" },
+            new[] { "桜空もも", "樱空桃", "櫻空桃" },
+            new[] { "竹内有紀", "竹内有纪", "竹內有紀" },
+            new[] { "小沢菜穂", "小泽菜穗", "小澤菜穗" },
+            new[] { "深田えいみ", "深田咏美", "深田詠美", "天海こころ" },
+            new[] { "桜もこ", "樱萌子", "櫻萌子" }
+        };
+
+        // Verified Japanese stage-name renames used for parallel fallback queries on DMM & AV-Wiki
+        static readonly string[][] JpRenameQueryGroups = new string[][]
+        {
+            new[] { "河北彩花", "河北彩伽" },
+            new[] { "新ありな", "橋本ありな" },
+            new[] { "凪ひかる", "汐世", "有栖花あか" },
+            new[] { "楓カレン", "田中レモン" },
+            new[] { "本郷愛", "二階堂夢" },
+            new[] { "美谷朱音", "美谷朱里" },
+            new[] { "一宮るい", "一宮留衣" },
+            new[] { "山岸あや花", "山岸逢花" },
+            new[] { "鷲尾めい", "筧ジュン" },
+            new[] { "小日向みゆう", "清原みゆう" },
+            new[] { "安齋らら", "宇都宮しをん" },
+            new[] { "miru", "坂道みる" },
+            new[] { "葵いぶき", "翼あおい" },
+            new[] { "児玉七海", "小倉七海" },
+            new[] { "花アリス", "乙白さやか" }
+        };
+
+        static string GetPrimaryJpRenameAlias(string queryName, out bool aliasIsNewer)
+        {
+            aliasIsNewer = false;
+            if (string.IsNullOrWhiteSpace(queryName)) return null;
+            string q = queryName.Trim();
+            for (int i = 0; i < JpRenameQueryGroups.Length; i++)
+            {
+                var grp = JpRenameQueryGroups[i];
+                int hitIdx = -1;
+                for (int j = 0; j < grp.Length; j++)
+                {
+                    if (string.Equals(grp[j], q, StringComparison.OrdinalIgnoreCase))
+                    {
+                        hitIdx = j;
+                        break;
+                    }
+                }
+                if (hitIdx >= 0)
+                {
+                    // grp[0] is always the current/latest stage name
+                    aliasIsNewer = (hitIdx != 0);
+                    return hitIdx == 0 ? grp[1] : grp[0];
+                }
+            }
+            return null;
+        }
+
         static bool ActressMatches(string haystack, ActressInfo a)
         {
             if (string.IsNullOrEmpty(haystack) || a == null) return false;
-            if (!string.IsNullOrEmpty(a.jpName) && haystack.IndexOf(a.jpName, StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (!string.IsNullOrEmpty(a.name))
+            string jp = (a.jpName ?? "").Trim();
+            string cn = (a.name ?? "").Trim();
+            string baseCn = !string.IsNullOrEmpty(cn) ? cn.Split(' ')[0].Trim() : "";
+
+            if (!string.IsNullOrEmpty(jp) && haystack.IndexOf(jp, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+            if (baseCn.Length >= 2 && haystack.IndexOf(baseCn, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+
+            for (int i = 0; i < AliasGroups.Length; i++)
             {
-                var baseName = a.name.Split(' ')[0].Trim();
-                if (baseName.Length >= 2 && haystack.IndexOf(baseName, StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                var grp = AliasGroups[i];
+                bool inGroup = false;
+                for (int j = 0; j < grp.Length; j++)
+                {
+                    string alias = grp[j];
+                    if ((!string.IsNullOrEmpty(jp) && string.Equals(alias, jp, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrEmpty(baseCn) && string.Equals(alias, baseCn, StringComparison.OrdinalIgnoreCase))
+                        || (!string.IsNullOrEmpty(cn) && string.Equals(alias, cn, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        inGroup = true;
+                        break;
+                    }
+                }
+                if (inGroup)
+                {
+                    for (int j = 0; j < grp.Length; j++)
+                    {
+                        if (haystack.IndexOf(grp[j], StringComparison.OrdinalIgnoreCase) >= 0) return true;
+                    }
+                }
             }
-            if (a.jpName == "橋本ありな" && haystack.IndexOf("新ありな", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.jpName == "新ありな" && haystack.IndexOf("橋本ありな", StringComparison.OrdinalIgnoreCase) >= 0) return true;
-            if (a.jpName == "一宮るい" && (haystack.IndexOf("一宮留衣", StringComparison.OrdinalIgnoreCase) >= 0 || haystack.IndexOf("一宫琉衣", StringComparison.OrdinalIgnoreCase) >= 0)) return true;
             return false;
         }
 
@@ -561,6 +657,72 @@ namespace JableTop20Tracker
             }
         }
 
+        static void ParseAvWikiCatalogHtml(
+            string avwHtml,
+            string avwUrl,
+            ActressInfo actress,
+            string queryName,
+            HashSet<string> seenSet,
+            HashSet<string> favSet,
+            PushConfig cfg,
+            Dictionary<string, VideoItem> byCode)
+        {
+            if (string.IsNullOrEmpty(avwHtml)) return;
+            int added = 0;
+            foreach (Match artM in RxAvWikiArticle.Matches(avwHtml))
+            {
+                if (added >= cfg.maxPerActress) break;
+                string art = artM.Value;
+
+                var codeM = RxAvWikiCode.Match(art);
+                if (!codeM.Success) continue;
+                string code = codeM.Groups[1].Value.Trim().ToUpperInvariant();
+                if (!RxValidVideoCode.IsMatch(code)) continue;
+
+                string actText = "";
+                var actM = RxAvWikiActress.Match(art);
+                if (actM.Success) actText = CleanText(actM.Groups[1].Value);
+
+                string title = "";
+                var altM = RxImgAlt.Match(art);
+                if (altM.Success) title = CleanText(altM.Groups[1].Value);
+
+                if (!ActressMatches(actText, actress) && !ActressMatches(title, actress)) continue;
+
+                if (byCode.ContainsKey(code))
+                {
+                    if (byCode[code].Source.IndexOf("AVWiki", StringComparison.OrdinalIgnoreCase) < 0)
+                        byCode[code].Source += "+AVWiki";
+                    continue;
+                }
+
+                string cover = "";
+                var dsM = RxAvWikiDataSrc.Match(art);
+                if (dsM.Success) cover = CoverImageCache.NormalizeCoverUrl(dsM.Groups[1].Value);
+
+                string detail = avwUrl;
+                var rmM = RxAvWikiReadMore.Match(art);
+                if (rmM.Success) detail = rmM.Groups[1].Value;
+
+                byCode[code] = new VideoItem
+                {
+                    ActressRank = actress.rank,
+                    ActressName = actress.name,
+                    ActressJpName = queryName,
+                    Code = code,
+                    Title = title,
+                    StatusTag = "新作",
+                    ReleaseDate = "最新收录",
+                    Source = "AVWiki",
+                    DetailUrl = detail,
+                    CoverUrl = cover,
+                    IsNew = !seenSet.Contains(code),
+                    IsFavorite = favSet.Contains(code)
+                };
+                added++;
+            }
+        }
+
         public static List<VideoItem> FetchForActress(
             ActressInfo actress,
             HashSet<string> seenSet,
@@ -571,100 +733,92 @@ namespace JableTop20Tracker
         {
             ct.ThrowIfCancellationRequested();
             var byCode = new Dictionary<string, VideoItem>(StringComparer.OrdinalIgnoreCase);
-            string queryName = string.IsNullOrWhiteSpace(actress.jpName) ? actress.name : actress.jpName;
+            string queryName = string.IsNullOrWhiteSpace(actress.jpName) ? actress.name : actress.jpName.Trim();
             string encName = Uri.EscapeDataString(queryName);
+            bool aliasIsNewer;
+            string aliasName = GetPrimaryJpRenameAlias(queryName, out aliasIsNewer);
+            string encAlias = !string.IsNullOrEmpty(aliasName) ? Uri.EscapeDataString(aliasName) : null;
 
             string dmmHtml = null;
             string digitalHtml = null;
             string avwHtml = null;
+            string aliasDmmHtml = null;
+            string aliasAvwHtml = null;
 
             string dmmUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encName + "/sort=date/";
             string digitalUrl = "https://www.dmm.co.jp/digital/videoa/-/list/search/=/?searchstr=" + encName;
             string avwUrl = "https://av-wiki.net/?s=" + encName;
+            string aliasDmmUrl = encAlias != null ? ("https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encAlias + "/sort=date/") : null;
+            string aliasAvwUrl = encAlias != null ? ("https://av-wiki.net/?s=" + encAlias) : null;
 
-            var tDmm = Task.Run(() =>
+            var tasks = new List<Task>();
+            tasks.Add(Task.Run(() =>
             {
-                try { dmmHtml = HttpGet(dmmUrl, "age_check_done=1", 6000, ct); }
+                try { dmmHtml = HttpGet(dmmUrl, "age_check_done=1", 6500, ct); }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { if (log != null) log(string.Format("[{0}] DMM DVD 查询失败: {1}", actress.name, ex.Message)); }
-            });
-            var tDigital = Task.Run(() =>
+            }));
+            tasks.Add(Task.Run(() =>
             {
-                try { digitalHtml = HttpGet(digitalUrl, "age_check_done=1", 6000, ct); }
+                try { digitalHtml = HttpGet(digitalUrl, "age_check_done=1", 6500, ct); }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { if (log != null) log(string.Format("[{0}] FANZA 配信查询失败: {1}", actress.name, ex.Message)); }
-            });
-            var tAvw = Task.Run(() =>
+            }));
+            tasks.Add(Task.Run(() =>
             {
-                try { avwHtml = HttpGet(avwUrl, "", 4000, ct); }
+                try { avwHtml = HttpGet(avwUrl, "", 6500, ct); }
                 catch (OperationCanceledException) { }
                 catch (Exception ex) { if (log != null) log(string.Format("[{0}] AV-Wiki 查询失败: {1}", actress.name, ex.Message)); }
-            });
-            Task.WaitAll(tDmm, tDigital, tAvw);
+            }));
+
+            // Parallel fallback queries for actresses with known Japanese stage-name renames (e.g. 河北彩伽 <-> 河北彩花)
+            if (!string.IsNullOrEmpty(aliasDmmUrl))
+            {
+                tasks.Add(Task.Run(() =>
+                {
+                    try { aliasDmmHtml = HttpGet(aliasDmmUrl, "age_check_done=1", 6500, ct); }
+                    catch { }
+                }));
+            }
+            if (!string.IsNullOrEmpty(aliasAvwUrl))
+            {
+                tasks.Add(Task.Run(() =>
+                {
+                    try { aliasAvwHtml = HttpGet(aliasAvwUrl, "", 6500, ct); }
+                    catch { }
+                }));
+            }
+
+            Task.WaitAll(tasks.ToArray());
             ct.ThrowIfCancellationRequested();
 
-            // Source 1: DMM Official DVD Catalog
-            ParseDmmCatalogHtml(dmmHtml, false, actress, queryName, seenSet, favSet, cfg, byCode);
+            // Source 1: DMM Official DVD Catalog (parse current/latest stage name first so newer works win truncation)
+            if (aliasIsNewer && !string.IsNullOrEmpty(aliasDmmHtml))
+            {
+                ParseDmmCatalogHtml(aliasDmmHtml, false, actress, queryName, seenSet, favSet, cfg, byCode);
+                ParseDmmCatalogHtml(dmmHtml, false, actress, queryName, seenSet, favSet, cfg, byCode);
+            }
+            else
+            {
+                ParseDmmCatalogHtml(dmmHtml, false, actress, queryName, seenSet, favSet, cfg, byCode);
+                if (!string.IsNullOrEmpty(aliasDmmHtml))
+                    ParseDmmCatalogHtml(aliasDmmHtml, false, actress, queryName, seenSet, favSet, cfg, byCode);
+            }
 
             // Source 2: FANZA Digital Videoa (catches digital-first & digital-exclusive releases)
             ParseDmmCatalogHtml(digitalHtml, true, actress, queryName, seenSet, favSet, cfg, byCode);
 
-            // Source 3: AV-Wiki
-            if (!string.IsNullOrEmpty(avwHtml))
+            // Source 3: AV-Wiki (parse current/latest stage name first so latest releases like SNOS-377/371 aren't truncated behind older alias works)
+            if (aliasIsNewer && !string.IsNullOrEmpty(aliasAvwHtml))
             {
-                int added = 0;
-                foreach (Match artM in RxAvWikiArticle.Matches(avwHtml))
-                {
-                    if (added >= cfg.maxPerActress) break;
-                    string art = artM.Value;
-
-                    var codeM = RxAvWikiCode.Match(art);
-                    if (!codeM.Success) continue;
-                    string code = codeM.Groups[1].Value.Trim().ToUpperInvariant();
-                    if (!RxValidVideoCode.IsMatch(code)) continue;
-
-                    string actText = "";
-                    var actM = RxAvWikiActress.Match(art);
-                    if (actM.Success) actText = CleanText(actM.Groups[1].Value);
-
-                    string title = "";
-                    var altM = RxImgAlt.Match(art);
-                    if (altM.Success) title = CleanText(altM.Groups[1].Value);
-
-                    if (!ActressMatches(actText, actress) && !ActressMatches(title, actress)) continue;
-
-                    if (byCode.ContainsKey(code))
-                    {
-                        if (byCode[code].Source.IndexOf("AVWiki", StringComparison.OrdinalIgnoreCase) < 0)
-                            byCode[code].Source += "+AVWiki";
-                        continue;
-                    }
-
-                    string cover = "";
-                    var dsM = RxAvWikiDataSrc.Match(art);
-                    if (dsM.Success) cover = CoverImageCache.NormalizeCoverUrl(dsM.Groups[1].Value);
-
-                    string detail = avwUrl;
-                    var rmM = RxAvWikiReadMore.Match(art);
-                    if (rmM.Success) detail = rmM.Groups[1].Value;
-
-                    byCode[code] = new VideoItem
-                    {
-                        ActressRank = actress.rank,
-                        ActressName = actress.name,
-                        ActressJpName = queryName,
-                        Code = code,
-                        Title = title,
-                        StatusTag = "新作",
-                        ReleaseDate = "最新收录",
-                        Source = "AVWiki",
-                        DetailUrl = detail,
-                        CoverUrl = cover,
-                        IsNew = !seenSet.Contains(code),
-                        IsFavorite = favSet.Contains(code)
-                    };
-                    added++;
-                }
+                ParseAvWikiCatalogHtml(aliasAvwHtml, aliasAvwUrl, actress, queryName, seenSet, favSet, cfg, byCode);
+                ParseAvWikiCatalogHtml(avwHtml, avwUrl, actress, queryName, seenSet, favSet, cfg, byCode);
+            }
+            else
+            {
+                ParseAvWikiCatalogHtml(avwHtml, avwUrl, actress, queryName, seenSet, favSet, cfg, byCode);
+                if (!string.IsNullOrEmpty(aliasAvwHtml))
+                    ParseAvWikiCatalogHtml(aliasAvwHtml, aliasAvwUrl, actress, queryName, seenSet, favSet, cfg, byCode);
             }
 
             return byCode.Values

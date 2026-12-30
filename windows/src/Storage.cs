@@ -140,7 +140,7 @@ namespace JableTop20Tracker
                 top20 = new List<ActressInfo>
                 {
                     new ActressInfo { rank = 1, name = "濑户环奈", jpName = "瀬戸環奈", modelUrl = "-" },
-                    new ActressInfo { rank = 2, name = "河北彩伽", jpName = "河北彩伽", modelUrl = "-" },
+                    new ActressInfo { rank = 2, name = "河北彩花 (河北彩伽)", jpName = "河北彩花", modelUrl = "-" },
                     new ActressInfo { rank = 3, name = "石川澪", jpName = "石川澪", modelUrl = "-" },
                     new ActressInfo { rank = 4, name = "樱空桃", jpName = "桜空もも", modelUrl = "-" },
                     new ActressInfo { rank = 5, name = "凪光", jpName = "凪ひかる", modelUrl = "-" },

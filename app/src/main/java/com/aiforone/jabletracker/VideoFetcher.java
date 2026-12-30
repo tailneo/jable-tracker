@@ -145,6 +145,9 @@ public class VideoFetcher {
             {"小日向みゆう", "小日向美优", "小日向美優", "清原みゆう", "清原美优"},
             {"安齋らら", "安斋拉拉", "宇都宮しをん", "宇都宫紫苑", "RION"},
             {"miru", "坂道みる", "坂道美琉"},
+            {"葵いぶき", "葵伊吹", "翼あおい", "翼葵"},
+            {"児玉七海", "儿玉七海", "小倉七海", "小仓七海"},
+            {"花アリス", "花爱丽丝", "乙白さやか", "乙白沙也加"},
             {"絵麗奈", "绘丽奈", "素海霖"},
             {"明里つむぎ", "明里䌷", "明里紬"},
             {"瀬戸環奈", "濑户环奈", "瀨戶環奈"},
@@ -154,6 +157,43 @@ public class VideoFetcher {
             {"深田えいみ", "深田咏美", "深田詠美", "天海こころ"},
             {"桜もこ", "樱萌子", "櫻萌子"}
     };
+
+    // Verified Japanese stage-name renames used for parallel fallback queries on DMM & AV-Wiki
+    private static final String[][] JP_RENAME_QUERY_GROUPS = new String[][]{
+            {"河北彩花", "河北彩伽"},
+            {"新ありな", "橋本ありな"},
+            {"凪ひかる", "汐世", "有栖花あか"},
+            {"楓カレン", "田中レモン"},
+            {"本郷愛", "二階堂夢"},
+            {"美谷朱音", "美谷朱里"},
+            {"一宮るい", "一宮留衣"},
+            {"山岸あや花", "山岸逢花"},
+            {"鷲尾めい", "筧ジュン"},
+            {"小日向みゆう", "清原みゆう"},
+            {"安齋らら", "宇都宮しをん"},
+            {"miru", "坂道みる"},
+            {"葵いぶき", "翼あおい"},
+            {"児玉七海", "小倉七海"},
+            {"花アリス", "乙白さやか"}
+    };
+
+    private static String getPrimaryJpRenameAlias(String queryName, boolean[] aliasIsNewerOut) {
+        if (aliasIsNewerOut != null && aliasIsNewerOut.length > 0) aliasIsNewerOut[0] = false;
+        if (queryName == null) return null;
+        String q = queryName.trim();
+        if (q.isEmpty()) return null;
+        for (String[] grp : JP_RENAME_QUERY_GROUPS) {
+            for (int j = 0; j < grp.length; j++) {
+                if (grp[j].equalsIgnoreCase(q)) {
+                    if (aliasIsNewerOut != null && aliasIsNewerOut.length > 0) {
+                        aliasIsNewerOut[0] = (j != 0);
+                    }
+                    return j == 0 ? grp[1] : grp[0];
+                }
+            }
+        }
+        return null;
+    }
 
     private static String httpGet(String url, String cookie) throws Exception {
         Request.Builder rb = new Request.Builder()
@@ -270,11 +310,25 @@ public class VideoFetcher {
             encoded = queryName;
         }
 
+        boolean[] aliasIsNewerHolder = new boolean[]{false};
+        String aliasName = getPrimaryJpRenameAlias(queryName, aliasIsNewerHolder);
+        boolean aliasIsNewer = aliasIsNewerHolder[0];
+        String encodedAlias = null;
+        if (aliasName != null && !aliasName.isEmpty()) {
+            try {
+                encodedAlias = URLEncoder.encode(aliasName, StandardCharsets.UTF_8.name());
+            } catch (Exception e) {
+                encodedAlias = aliasName;
+            }
+        }
+
         final String dvdUrl = "https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encoded + "/sort=date/";
         final String digitalUrl = "https://www.dmm.co.jp/digital/videoa/-/search/=/searchstr=" + encoded + "/sort=date/";
         final String avwUrl = "https://av-wiki.net/?s=" + encoded;
+        final String aliasDvdUrl = encodedAlias != null ? ("https://www.dmm.co.jp/mono/dvd/-/search/=/searchstr=" + encodedAlias + "/sort=date/") : null;
+        final String aliasAvwUrl = encodedAlias != null ? ("https://av-wiki.net/?s=" + encodedAlias) : null;
 
-        // Run DMM DVD + DMM Digital (digital/videoa) + AV-Wiki concurrently!
+        // Run DMM DVD + DMM Digital (digital/videoa) + AV-Wiki (+ rename alias fallbacks) concurrently!
         Future<String> fDvd = SOURCE_POOL.submit(() -> {
             try {
                 return httpGet(dvdUrl, "age_check_done=1");
@@ -299,15 +353,44 @@ public class VideoFetcher {
                 return null;
             }
         });
+        Future<String> fAliasDvd = aliasDvdUrl != null ? SOURCE_POOL.submit(() -> {
+            try {
+                return httpGet(aliasDvdUrl, "age_check_done=1");
+            } catch (Exception ignored) {
+                return null;
+            }
+        }) : null;
+        Future<String> fAliasAvw = aliasAvwUrl != null ? SOURCE_POOL.submit(() -> {
+            try {
+                return httpGet(aliasAvwUrl, "");
+            } catch (Exception ignored) {
+                return null;
+            }
+        }) : null;
 
         String dvdHtml = getFutureSafe(fDvd, 15, errorsOut, actress.name + " DMM DVD 超时");
         String digitalHtml = getFutureSafe(fDigital, 15, errorsOut, actress.name + " DMM Digital 超时");
         String avwHtml = getFutureSafe(fAvw, 12, errorsOut, actress.name + " AVWiki 超时");
+        String aliasDvdHtml = fAliasDvd != null ? getFutureSafe(fAliasDvd, 12, null, null) : null;
+        String aliasAvwHtml = fAliasAvw != null ? getFutureSafe(fAliasAvw, 12, null, null) : null;
 
-        // Parse Source 1: DMM Official DVD Catalog
-        if (dvdHtml != null && !dvdHtml.isEmpty()) {
-            parseDmmSearchHtml(dvdHtml, actress, queryName, seenSet, favoriteSet, cfg,
+        // Parse Source 1: DMM Official DVD Catalog (parse current/latest stage name first)
+        if (aliasIsNewer && aliasDvdHtml != null && !aliasDvdHtml.isEmpty()) {
+            parseDmmSearchHtml(aliasDvdHtml, actress, queryName, seenSet, favoriteSet, cfg,
                     "DMM", "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=", byCode);
+            if (dvdHtml != null && !dvdHtml.isEmpty()) {
+                parseDmmSearchHtml(dvdHtml, actress, queryName, seenSet, favoriteSet, cfg,
+                        "DMM", "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=", byCode);
+            }
+        } else {
+            if (dvdHtml != null && !dvdHtml.isEmpty()) {
+                parseDmmSearchHtml(dvdHtml, actress, queryName, seenSet, favoriteSet, cfg,
+                        "DMM", "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=", byCode);
+            }
+            if (aliasDvdHtml != null && !aliasDvdHtml.isEmpty()) {
+                parseDmmSearchHtml(aliasDvdHtml, actress, queryName, seenSet, favoriteSet, cfg,
+                        "DMM", "https://www.dmm.co.jp/mono/dvd/-/detail/=/cid=", byCode);
+            }
         }
 
         // Parse Source 2: DMM Official Digital Catalog (digital/videoa)
@@ -316,66 +399,14 @@ public class VideoFetcher {
                     "DMM配信", "https://www.dmm.co.jp/digital/videoa/-/detail/=/cid=", byCode);
         }
 
-        // Parse Source 3: AV-Wiki
-        if (avwHtml != null && !avwHtml.isEmpty()) {
-            int added = 0;
-            Matcher artM = RX_AVW_ARTICLE.matcher(avwHtml);
-            while (artM.find() && added < cfg.maxPerActress) {
-                String art = artM.group();
-                Matcher codeM = RX_AVW_CODE.matcher(art);
-                if (!codeM.find()) continue;
-                String code = codeM.group(1).trim().toUpperCase(Locale.US);
-                if (!RX_VALID_CODE.matcher(code).matches()) continue;
-
-                String actText = "";
-                Matcher actM = RX_AVW_ACTRESS.matcher(art);
-                if (actM.find()) actText = cleanText(actM.group(1));
-
-                String title = "";
-                Matcher altM = RX_IMG_ALT.matcher(art);
-                if (altM.find()) title = cleanText(altM.group(1));
-
-                if (!actressMatches(actText, actress) && !actressMatches(title, actress)) continue;
-
-                if (byCode.containsKey(code)) {
-                    Models.VideoItem ex = byCode.get(code);
-                    if (ex.source != null && !ex.source.contains("AVWiki")) {
-                        ex.source += "+AVWiki";
-                    }
-                    continue;
-                }
-
-                String cover = "";
-                Matcher dsM = RX_AVW_DATA_SRC.matcher(art);
-                if (dsM.find()) cover = CoverLoader.normalizeCoverUrl(dsM.group(1));
-
-                String detail = avwUrl;
-                Matcher rmM = RX_AVW_READ_MORE.matcher(art);
-                if (rmM.find()) detail = rmM.group(1);
-
-                String excerpt = "";
-                Matcher exM = RX_AVW_EXCERPT.matcher(art);
-                if (exM.find()) {
-                    excerpt = cleanText(exM.group(1));
-                    if (excerpt.equals(title)) excerpt = "";
-                }
-
-                Models.VideoItem item = new Models.VideoItem();
-                item.actressRank = actress.rank;
-                item.actressName = actress.name;
-                item.actressJpName = queryName;
-                item.code = code;
-                item.title = title;
-                item.summary = excerpt;
-                item.statusTag = "新作";
-                item.releaseDate = "最新收录";
-                item.source = "AVWiki";
-                item.detailUrl = detail;
-                item.coverUrl = cover;
-                item.isNew = seenSet == null || !seenSet.contains(code);
-                item.isFavorite = favoriteSet != null && favoriteSet.contains(code);
-                byCode.put(code, item);
-                added++;
+        // Parse Source 3: AV-Wiki (parse current/latest stage name first so newer works aren't truncated)
+        if (aliasIsNewer && aliasAvwHtml != null && !aliasAvwHtml.isEmpty()) {
+            parseAvWikiSearchHtml(aliasAvwHtml, aliasAvwUrl, actress, queryName, seenSet, favoriteSet, cfg, byCode);
+            parseAvWikiSearchHtml(avwHtml, avwUrl, actress, queryName, seenSet, favoriteSet, cfg, byCode);
+        } else {
+            parseAvWikiSearchHtml(avwHtml, avwUrl, actress, queryName, seenSet, favoriteSet, cfg, byCode);
+            if (aliasAvwHtml != null && !aliasAvwHtml.isEmpty()) {
+                parseAvWikiSearchHtml(aliasAvwHtml, aliasAvwUrl, actress, queryName, seenSet, favoriteSet, cfg, byCode);
             }
         }
 
@@ -386,6 +417,78 @@ public class VideoFetcher {
             if (++count >= cfg.maxPerActress) break;
         }
         return res;
+    }
+
+    private static void parseAvWikiSearchHtml(
+            String avwHtml,
+            String avwUrl,
+            Models.ActressInfo actress,
+            String queryName,
+            Set<String> seenSet,
+            Set<String> favoriteSet,
+            Models.PushConfig cfg,
+            Map<String, Models.VideoItem> byCode
+    ) {
+        if (avwHtml == null || avwHtml.isEmpty()) return;
+        int added = 0;
+        Matcher artM = RX_AVW_ARTICLE.matcher(avwHtml);
+        while (artM.find() && added < cfg.maxPerActress) {
+            String art = artM.group();
+            Matcher codeM = RX_AVW_CODE.matcher(art);
+            if (!codeM.find()) continue;
+            String code = codeM.group(1).trim().toUpperCase(Locale.US);
+            if (!RX_VALID_CODE.matcher(code).matches()) continue;
+
+            String actText = "";
+            Matcher actM = RX_AVW_ACTRESS.matcher(art);
+            if (actM.find()) actText = cleanText(actM.group(1));
+
+            String title = "";
+            Matcher altM = RX_IMG_ALT.matcher(art);
+            if (altM.find()) title = cleanText(altM.group(1));
+
+            if (!actressMatches(actText, actress) && !actressMatches(title, actress)) continue;
+
+            if (byCode.containsKey(code)) {
+                Models.VideoItem ex = byCode.get(code);
+                if (ex.source != null && !ex.source.contains("AVWiki")) {
+                    ex.source += "+AVWiki";
+                }
+                continue;
+            }
+
+            String cover = "";
+            Matcher dsM = RX_AVW_DATA_SRC.matcher(art);
+            if (dsM.find()) cover = CoverLoader.normalizeCoverUrl(dsM.group(1));
+
+            String detail = avwUrl;
+            Matcher rmM = RX_AVW_READ_MORE.matcher(art);
+            if (rmM.find()) detail = rmM.group(1);
+
+            String excerpt = "";
+            Matcher exM = RX_AVW_EXCERPT.matcher(art);
+            if (exM.find()) {
+                excerpt = cleanText(exM.group(1));
+                if (excerpt.equals(title)) excerpt = "";
+            }
+
+            Models.VideoItem item = new Models.VideoItem();
+            item.actressRank = actress.rank;
+            item.actressName = actress.name;
+            item.actressJpName = queryName;
+            item.code = code;
+            item.title = title;
+            item.summary = excerpt;
+            item.statusTag = "新作";
+            item.releaseDate = "最新收录";
+            item.source = "AVWiki";
+            item.detailUrl = detail;
+            item.coverUrl = cover;
+            item.isNew = seenSet == null || !seenSet.contains(code);
+            item.isFavorite = favoriteSet != null && favoriteSet.contains(code);
+            byCode.put(code, item);
+            added++;
+        }
     }
 
     private static void parseDmmSearchHtml(

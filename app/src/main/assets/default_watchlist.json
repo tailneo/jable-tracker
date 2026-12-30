@@ -3,7 +3,7 @@
   "description": "Public Popular Active Top 20 Default Watchlist",
   "top20": [
     { "rank": 1, "name": "濑户环奈", "jpName": "瀬戸環奈", "modelUrl": "-" },
-    { "rank": 2, "name": "河北彩伽", "jpName": "河北彩伽", "modelUrl": "-" },
+    { "rank": 2, "name": "河北彩花 (河北彩伽)", "jpName": "河北彩花", "modelUrl": "-" },
     { "rank": 3, "name": "石川澪", "jpName": "石川澪", "modelUrl": "-" },
     { "rank": 4, "name": "樱空桃", "jpName": "桜空もも", "modelUrl": "-" },
     { "rank": 5, "name": "凪光", "jpName": "凪ひかる", "modelUrl": "-" },

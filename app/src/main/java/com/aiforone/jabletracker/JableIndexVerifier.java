@@ -217,7 +217,7 @@ public class JableIndexVerifier {
     private static final Pattern RX_BING_U_PARAM = Pattern.compile("[?&]u=(a1[A-Za-z0-9\\-_]+)");
     private static final Pattern RX_DDG_UDDG = Pattern.compile("[?&]uddg=([^&\"']+)", Pattern.CASE_INSENSITIVE);
     private static final Pattern RX_JABLE_URL = Pattern.compile(
-            "https?://(?:(?:www|en|jp)\\.)?jable\\.tv/videos/([A-Za-z0-9_-]+)/?",
+            "https?://(?:(?:www|en|jp)\\.)?jable\\.tv/(?:s\\d+/)?videos/([A-Za-z0-9_-]+)/?",
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern RX_REL_ZH_JA = Pattern.compile(
@@ -464,11 +464,11 @@ public class JableIndexVerifier {
         return it.jableVerified ? 50_000_000L : 0L;
     }
     private static final Pattern RX_JABLE_ENCODED_URL = Pattern.compile(
-            "jable\\.tv%2[fF]videos%2[fF]([A-Za-z0-9_%-]+)",
+            "jable\\.tv%2[fF](?:s\\d+%2[fF])?videos%2[fF]([A-Za-z0-9_%-]+)",
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern RX_JABLE_BARE_PATH = Pattern.compile(
-            "jable\\.tv\\s*(?:/|›|&rsaquo;|>)\\s*videos\\s*(?:/|›|&rsaquo;|>)\\s*([A-Za-z0-9_-]{3,48})",
+            "jable\\.tv\\s*(?:/|›|&rsaquo;|>)\\s*(?:s\\d+\\s*(?:/|›|&rsaquo;|>)\\s*)?videos\\s*(?:/|›|&rsaquo;|>)\\s*([A-Za-z0-9_-]{3,48})",
             Pattern.CASE_INSENSITIVE
     );
     private static final Pattern RX_H3 = Pattern.compile("<h3[^>]*>([\\s\\S]*?)</h3>", Pattern.CASE_INSENSITIVE);
@@ -900,15 +900,15 @@ public class JableIndexVerifier {
 
         // 0. Optional official API (Serper.dev or Brave Search API)
         if (hasConfiguredApi(cfg)) {
-            String qApi = "site:jable.tv/videos/ " + codeUpper;
+            String qApi = "site:jable.tv \"" + codeUpper + "\"";
             EngineQueryResult apiRes = queryConfiguredApi(qApi, cfg, diag);
             if (apiRes.cleanSuccess) itemOk = true;
             IndexRecord hit = pickBestForCode(apiRes.hits, codeUpper);
             if (hit != null) return hit;
 
             if (apiRes.cleanSuccess) {
-                // Broaden slightly without /videos/ restriction in case path indexing differs
-                String qApi2 = "site:jable.tv \"" + codeUpper + "\"";
+                // Broaden without quotes in case punctuation indexing differs
+                String qApi2 = "site:jable.tv " + codeUpper;
                 EngineQueryResult apiRes2 = queryConfiguredApi(qApi2, cfg, diag);
                 if (apiRes2.cleanSuccess) itemOk = true;
                 IndexRecord hit2 = pickBestForCode(apiRes2.hits, codeUpper);
@@ -922,28 +922,28 @@ public class JableIndexVerifier {
             // API failed -> fall back automatically to free engines below
         }
 
-        // 1. Yahoo Japan (Google index): inurl:<code> then plain code
-        EngineQueryResult y1 = queryYahooJapan("site:jable.tv/videos/ inurl:" + codeLower, diag);
+        // 1. Yahoo Japan (Google index): inurl:<code> then plain code (covers both /videos/ and /s0/videos/)
+        EngineQueryResult y1 = queryYahooJapan("site:jable.tv inurl:" + codeLower, diag);
         if (y1.cleanSuccess) itemOk = true;
         IndexRecord h1 = pickBestForCode(y1.hits, codeUpper);
         if (h1 != null) return h1;
 
         if (!y1.blockedOrChallenged) {
             sleepQuiet(60);
-            EngineQueryResult y2 = queryYahooJapan("site:jable.tv/videos/ " + codeUpper, diag);
+            EngineQueryResult y2 = queryYahooJapan("site:jable.tv \"" + codeUpper + "\"", diag);
             if (y2.cleanSuccess) itemOk = true;
             IndexRecord h2 = pickBestForCode(y2.hits, codeUpper);
             if (h2 != null) return h2;
         }
 
         // 2. Fallback: Bing Global (triggered whenever Yahoo returned NO valid hit!)
-        EngineQueryResult b1 = queryBingGlobal("site:jable.tv/videos/ " + codeUpper, diag);
+        EngineQueryResult b1 = queryBingGlobal("site:jable.tv \"" + codeUpper + "\"", diag);
         if (b1.cleanSuccess) itemOk = true;
         IndexRecord hb = pickBestForCode(b1.hits, codeUpper);
         if (hb != null) return hb;
 
         // 3. Fallback: DuckDuckGo Lite POST (triggered whenever both Yahoo & Bing returned NO valid hit!)
-        EngineQueryResult d1 = queryDuckDuckGoLite("site:jable.tv/videos/ " + codeUpper, diag);
+        EngineQueryResult d1 = queryDuckDuckGoLite("site:jable.tv \"" + codeUpper + "\"", diag);
         if (d1.cleanSuccess) itemOk = true;
         IndexRecord hd = pickBestForCode(d1.hits, codeUpper);
         if (hd != null) return hd;
@@ -1329,7 +1329,8 @@ public class JableIndexVerifier {
         if (s.contains("%2F") || s.contains("%2f")) {
             try {
                 String dec = URLDecoder.decode(s, StandardCharsets.UTF_8.name());
-                if (dec.toLowerCase(Locale.US).contains("jable.tv/videos/")) {
+                String lowDec = dec.toLowerCase(Locale.US);
+                if (lowDec.contains("jable.tv/videos/") || lowDec.contains("jable.tv/s")) {
                     return dec;
                 }
             } catch (Exception ignored) {

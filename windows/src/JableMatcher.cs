@@ -293,9 +293,10 @@ namespace JableTop20Tracker
         static readonly Regex RxDdgLink = new Regex(@"<a\b[^>]*class=""[^""]*result__a[^""]*""[^>]+href=""([^""]+)""[^>]*>([\s\S]*?)</a>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxDdgSnippet = new Regex(@"class=""[^""]*result__snippet[^""]*""[^>]*>([\s\S]*?)</(?:a|div|span)>", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-        static readonly Regex RxJableVideoUrl = new Regex(@"https?://(?:(?:www|en|jp)\.)?jable\.tv/videos/([a-z0-9][a-z0-9_-]{2,48})(?:/|\?|\b|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxJableEncodedUrl = new Regex(@"jable\.tv%2[fF]videos%2[fF]([a-z0-9][a-z0-9_-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
-        static readonly Regex RxJableBarePath = new Regex(@"jable\.tv\s*(?:/|›|&rsaquo;|>)\s*videos\s*(?:/|›|&rsaquo;|>)\s*([a-z0-9][a-z0-9_-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        // Support both canonical /videos/<slug>/ and mirror /s0/videos/<slug>/ (e.g. jable.tv/s0/videos/pred-906/)
+        static readonly Regex RxJableVideoUrl = new Regex(@"https?://(?:(?:www|en|jp)\.)?jable\.tv/(?:s\d+/)?videos/([a-z0-9][a-z0-9_-]{2,48})(?:/|\?|\b|$)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxJableEncodedUrl = new Regex(@"jable\.tv%2[fF](?:s\d+%2[fF])?videos%2[fF]([a-z0-9][a-z0-9_-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        static readonly Regex RxJableBarePath = new Regex(@"jable\.tv\s*(?:/|›|&rsaquo;|>)\s*(?:s\d+\s*(?:/|›|&rsaquo;|>)\s*)?videos\s*(?:/|›|&rsaquo;|>)\s*([a-z0-9][a-z0-9_-]{2,48})", RegexOptions.IgnoreCase | RegexOptions.Compiled);
         static readonly Regex RxBingUParam = new Regex(@"[?&]u=(a1[A-Za-z0-9\-_]+)", RegexOptions.Compiled);
         static readonly Regex RxDdgUddg = new Regex(@"[?&]uddg=([^&""']+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
@@ -1322,7 +1323,7 @@ namespace JableTop20Tracker
             {
                 sampleCodes = new List<string> { "SSIS-001", "SONE-001", "IPZZ-001" };
             }
-            return "site:jable.tv/videos/ (" + string.Join(" OR ", sampleCodes.Select(c => "\"" + c + "\"")) + ")";
+            return "site:jable.tv (" + string.Join(" OR ", sampleCodes.Select(c => "\"" + c + "\"")) + ")";
         }
 
         static List<SearchEngineKind> ProbeHealthyFreeEngines(PushConfig cfg, CancellationToken ct, out bool bingToCn, out string diagnosticText, Action<string> log)
@@ -1704,7 +1705,7 @@ namespace JableTop20Tracker
             if (item == null || string.IsNullOrWhiteSpace(item.Code)) return;
 
             // Do NOT remove existing cache entry before querying so metadata (titleZh/introZh/introJp/studio/duration) is never lost on failure!
-            string query = "site:jable.tv/videos/ \"" + item.Code + "\"";
+            string query = "site:jable.tv \"" + item.Code + "\"";
             bool ok = false;
             int rawCnt = 0;
             string err = "";
@@ -1899,7 +1900,8 @@ namespace JableTop20Tracker
             var remainingBatches = batches.Skip(startBatchIndex).ToList();
             if (remainingBatches.Count > 0 && !ct.IsCancellationRequested)
             {
-                int concurrency = (healthyEngines.Count > 0 && healthyEngines[0] == SearchEngineKind.YahooJp) ? 4 : 6;
+                // Keep concurrency gentle (3 for APIs, 4 for Yahoo JP) to avoid burst soft-throttling returning empty organic[]
+                int concurrency = (healthyEngines.Count > 0 && healthyEngines[0] == SearchEngineKind.YahooJp) ? 4 : 3;
                 using (var sem = new SemaphoreSlim(concurrency))
                 {
                     var tasks = remainingBatches.Select(batch => Task.Run(() =>
@@ -1929,12 +1931,13 @@ namespace JableTop20Tracker
                                 bool itemOk = ok;
                                 var best = FindBestMatchForCode(hits, it.Code);
 
-                                if (best == null && ok && batch.Count > 1 && rawCnt >= 8)
+                                // Always verify misses individually for multi-code OR batches (popular codes or soft-throttled OR queries can omit valid codes)
+                                if (best == null && ok && batch.Count > 1)
                                 {
                                     bool subOk;
                                     int subRaw;
                                     string subErr;
-                                    var subHits = QueryWithHealthyEngines(healthyEngines, cfg, "site:jable.tv/videos/ \"" + it.Code + "\"", ct, out subOk, out subRaw, out subErr, log);
+                                    var subHits = QueryWithHealthyEngines(healthyEngines, cfg, "site:jable.tv \"" + it.Code + "\"", ct, out subOk, out subRaw, out subErr, log);
                                     itemOk = subOk;
                                     best = FindBestMatchForCode(subHits, it.Code);
                                 }
@@ -2002,8 +2005,8 @@ namespace JableTop20Tracker
         static string BuildBatchQuery(List<VideoItem> batch)
         {
             if (batch.Count == 1)
-                return "site:jable.tv/videos/ \"" + batch[0].Code + "\"";
-            return "site:jable.tv/videos/ (" + string.Join(" OR ", batch.Select(x => "\"" + x.Code + "\"")) + ")";
+                return "site:jable.tv \"" + batch[0].Code + "\"";
+            return "site:jable.tv (" + string.Join(" OR ", batch.Select(x => "\"" + x.Code + "\"")) + ")";
         }
 
         static void ProcessBatchResults(
@@ -2028,12 +2031,12 @@ namespace JableTop20Tracker
                 bool itemOk = ok;
                 var best = FindBestMatchForCode(hits, it.Code);
 
-                if (best == null && ok && batch.Count > 1 && rawCnt >= 8)
+                if (best == null && ok && batch.Count > 1)
                 {
                     bool subOk;
                     int subRaw;
                     string subErr;
-                    var subHits = QueryWithHealthyEngines(healthyEngines, cfg, "site:jable.tv/videos/ \"" + it.Code + "\"", ct, out subOk, out subRaw, out subErr, log);
+                    var subHits = QueryWithHealthyEngines(healthyEngines, cfg, "site:jable.tv \"" + it.Code + "\"", ct, out subOk, out subRaw, out subErr, log);
                     itemOk = subOk;
                     best = FindBestMatchForCode(subHits, it.Code);
                 }

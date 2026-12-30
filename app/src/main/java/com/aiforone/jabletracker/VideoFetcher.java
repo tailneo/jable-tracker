@@ -440,7 +440,7 @@ public class VideoFetcher {
     }
 
     private static final Pattern RX_ACTRESS_COMPILATION = Pattern.compile(
-            "(総集編|オムニバス|詰め合わせ|オールスター|プレコレ|廉価版|復刻版?|ザ・ベスト|THE\\s+BEST|\\bBEST\\s*(?:\\d|版|SELECTION|COLLECTION|OF|\\b(?![-\\s]*(?:MATCH|FRIEND|PARTNER|BODY|SHOT|COUPLE)))|ベスト(?:\\d|版|選|セレクション|コレクション|アルバム|盤|\\s*$|\\s*[！!】\\)])|コンプリート(?:BEST|ベスト|BOX|ボックス|版|総集編|コレクション|\\d+時間|\\d+作品)|\\d{1,2}時間\\s*(?:スペシャル|SP|BEST|ベスト|総集編|BOX|コンプリート|コレクション|収録|\\d枚組|超|\\s*$|\\s*[！!】\\)])|\\d{2,}名|複数|\\d{2,}人|[3-9]\\d本番|\\d{3,}本番|150発)",
+            "(総集編|オムニバス|詰め合わせ|オールスター|プレコレ|廉価版|復刻版?|特選アウトレット|アウトレット|作品集|厳選セレクト|ロイヤルベスト|ザ・ベスト|THE\\s+BEST|(?<![A-Za-z])BEST\\s*(?:\\d|版|SELECTION|COLLECTION|OF|(?![-\\sA-Za-z]*(?:MATCH|FRIEND|PARTNER|BODY|SHOT|COUPLE)))|ベスト(?:ヒッツ|テクニック|\\d|版|選|セレクション|コレクション|アルバム|盤|\\s*$|\\s*[！!】\\)])|コンプリート(?:BEST|ベスト|BOX|ボックス|版|総集編|コレクション|\\d+時間|\\d+作品)|\\d{1,2}時間\\d{1,2}分|\\d{1,2}時間\\s*(?:スペシャル|SP|BEST|ベスト|総集編|BOX|コンプリート|コレクション|収録|vol|\\d枚組|超|\\s*$|\\s*[！!】\\)])|(?:240|300|360|480|600|720)分|\\d{2,}タイトル|合計\\d{2,}回|\\d{2,}名|複数|\\d{2,}人|[3-9]\\d本番|\\d{3,}本番|150発)",
             Pattern.CASE_INSENSITIVE
     );
 
@@ -448,11 +448,13 @@ public class VideoFetcher {
 
     private static final String[] COMPILATION_CODE_PREFIXES = {
             "OFJE-", "MIZD-", "PPBD-", "KIBD-", "IDBD-", "ONED-", "PBD-", "BBTU-",
-            "JUSD-", "DAZD-", "CJOB-", "KWBD-", "FCDSS-", "RVG-"
+            "JUSD-", "DAZD-", "CJOB-", "KWBD-", "FCDSS-", "RVG-",
+            "IPOK-", "BMW-", "HMIX-", "RROY-", "ATKD-", "KRBV-"
     };
 
     private static final String[] GRAVURE_IMAGE_CODE_PREFIXES = {
-            "OAE-", "FWAY-", "REBD-", "MBR-", "MMR-", "LCDV-", "ENFD-", "TSDS-", "BMD-", "MMRAA-", "SBVD-"
+            "OAE-", "FWAY-", "REBD-", "REBDB-", "MARR-", "MARN-",
+            "MBR-", "MMR-", "LCDV-", "ENFD-", "TSDS-", "BMD-", "MMRAA-", "SBVD-"
     };
 
     // 0 = Regular AV, 1 = VR / Gravure Image Video (rarely on Jable), 2 = Compilation / Best / Reprint
